@@ -1,0 +1,12 @@
+{
+  "_comment": "ConfigModel parametric surface (docs/DESIGN.md §3.3). These are the ONLY user-editable values; the index->name->value mapping (§3.2) is fixed and lives in verify.mjs. Defaults reproduce the stock config.ks look.",
+  "muteX": 1040,
+  "startX": 400,
+  "gap": 54,
+  "btnW": 46,
+  "btnH": 46,
+  "overlays": false,
+  "rowY": { "bgm": 190, "se": 250, "ch": 325, "auto": 385 },
+  "skip": { "offX": 400, "offY": 470, "onX": 580, "onY": 470, "w": 170, "h": 45 },
+  "back": { "x": 1160, "y": 20 }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "tyrano-ui-verify",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Layout verifier for generated TyranoScript UI screens (asserts rendered button positions against a model).",
+  "bin": { "tyrano-verify": "verify.mjs" },
+  "scripts": {
+    "verify": "node verify.mjs --screen=all",
+    "verify:config": "node verify.mjs --screen=config",
+    "verify:title": "node verify.mjs --screen=title",
+    "verify:shot": "node verify.mjs --screen=all --screenshot",
+    "postinstall": "playwright install chromium"
+  },
+  "devDependencies": {
+    "playwright": "^1.48.0"
+  }
+}

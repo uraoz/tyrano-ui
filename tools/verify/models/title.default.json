@@ -1,0 +1,10 @@
+{
+  "_comment": "TitleModel (docs/DESIGN.md §2.1). Each button: x, y and the graphic filename (matched by src substring). Defaults reproduce stock title.ks.",
+  "buttons": [
+    { "x": 135, "y": 230, "graphic": "button_start.png" },
+    { "x": 135, "y": 320, "graphic": "button_load.png" },
+    { "x": 135, "y": 410, "graphic": "button_cg.png" },
+    { "x": 135, "y": 500, "graphic": "button_replay.png" },
+    { "x": 135, "y": 590, "graphic": "button_config.png" }
+  ]
+}

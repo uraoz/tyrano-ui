@@ -1,0 +1,5 @@
+/docs
+/tyranoscript_v603b
+node_modules/
+tools/verify/verify-*.png
+CLAUDE.md

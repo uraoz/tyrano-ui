@@ -1,0 +1,807 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>TyranoScript UI Designer</title>
+<style>
+  :root { --bg:#1e1f26; --panel:#282a36; --line:#3a3d4d; --fg:#e6e6ed; --muted:#9aa0b4; --accent:#7c9cff; --sel:#ffcf5c; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; font:13px/1.5 "Segoe UI", system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  #app { display:flex; flex-direction:column; height:100%; }
+  header { display:flex; align-items:center; gap:8px; padding:8px 12px; background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:14px; margin:0 12px 0 0; font-weight:600; }
+  button, .tab { background:#343747; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:5px 11px; cursor:pointer; }
+  button:hover, .tab:hover { border-color:var(--accent); }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  .tabs { display:flex; gap:4px; margin-left:auto; }
+  .tab.active { background:var(--accent); color:#11131a; border-color:var(--accent); font-weight:600; }
+  #status { color:var(--muted); margin-left:12px; font-size:12px; }
+  .resctl { display:flex; align-items:center; gap:4px; color:var(--muted); font-size:12px; }
+  .resctl input { width:56px; background:#1b1c24; color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:3px 5px; }
+  main { display:flex; flex:1; min-height:0; }
+  #stageWrap { flex:1; overflow:auto; padding:20px; display:flex; justify-content:center; align-items:flex-start; }
+  #stageBox { position:relative; }
+  #stage { position:relative; width:1280px; height:720px; background:#000 center/cover no-repeat; transform-origin:top left; outline:1px solid var(--line); }
+  .sprite { position:absolute; cursor:grab; outline:1px dashed rgba(124,156,255,.35); }
+  .sprite.selected { outline:2px solid var(--sel); z-index:5; }
+  .sprite img { display:block; width:100%; height:100%; pointer-events:none; -webkit-user-drag:none; }
+  .sprite.ph { background:rgba(124,156,255,.15); color:var(--accent); font-size:10px; display:flex; align-items:center; justify-content:center; text-align:center; overflow:hidden; }
+  /* Text-content sprite (config text-speed sample) — one line, never wraps, game-px font/color (matches *ch_speed_change: #66564C). */
+  .sprite.txt { white-space:nowrap; color:#66564C; font:24px/1.2 "Yu Gothic","Hiragino Kaku Gothic ProN",sans-serif; background:rgba(255,255,255,.4); padding:2px 4px; }
+  aside { width:340px; background:var(--panel); border-left:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+  aside .sec { border-bottom:1px solid var(--line); }
+  aside h2 { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); margin:0; padding:10px 12px 4px; }
+  .fields { padding:4px 12px 12px; display:grid; grid-template-columns:auto 1fr; gap:5px 8px; align-items:center; }
+  .fields.cols3 { grid-template-columns:auto 1fr 1fr; }
+  .fields label { color:var(--muted); }
+  .fields input, .fields select { width:100%; background:#1b1c24; color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:3px 6px; }
+  .fields .span2 { grid-column:2 / span 2; }
+  #previewWrap { flex:1; min-height:120px; display:flex; flex-direction:column; }
+  #preview { flex:1; margin:0; padding:10px 12px; overflow:auto; background:#15161c; color:#cdd3e6; font:11px/1.45 "Cascadia Code", ui-monospace, monospace; white-space:pre; }
+  .hint { padding:10px 12px; color:var(--muted); }
+  .empty { margin:auto; color:var(--muted); text-align:center; max-width:420px; }
+  .tray { padding:4px 12px 12px; display:flex; flex-direction:column; gap:6px; max-height:240px; overflow:auto; }
+  .slot { display:flex; align-items:center; gap:8px; border:1px solid var(--line); border-radius:6px; padding:5px 6px; cursor:pointer; }
+  .slot:hover { border-color:var(--accent); }
+  .slot.drag { border-color:var(--accent); background:rgba(124,156,255,.12); }
+  .slot .thumb { width:38px; height:38px; flex:0 0 38px; background:#15161c center/contain no-repeat; border:1px solid var(--line); border-radius:4px; }
+  .slot .thumb.miss { display:flex; align-items:center; justify-content:center; color:var(--muted); font-size:16px; }
+  .slot .meta { min-width:0; flex:1; }
+  .slot .meta .fn { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .slot .meta .sub { color:var(--muted); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .slot.replaced { border-color:var(--sel); }
+  .slot.replaced .fn::after { content:' ●'; color:var(--sel); }
+  .slot .revert { flex:0 0 auto; color:var(--muted); border:none; background:none; padding:0 4px; font-size:14px; }
+  .slot .revert:hover { color:var(--sel); }
+  .slot.mismatch { border-color:#ffb454; }
+  .slot .warn { flex:0 0 auto; color:#ffb454; font-size:14px; padding:0 2px; cursor:help; }
+  .addAsset { padding:4px 12px 12px; display:flex; gap:6px; }
+  .addAsset input { flex:1; min-width:0; background:#1b1c24; color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:3px 6px; }
+  .addAsset button { flex:0 0 auto; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>TyranoScript UI Designer</h1>
+    <button id="btnOpen">プロジェクトを開く</button>
+    <button id="btnOpenFolder" title="Firefox/Safari 向けフォルダ読み込み">フォルダ読込</button>
+    <input id="folderInput" type="file" webkitdirectory directory hidden />
+    <button id="btnZip" disabled>ZIP書き出し</button>
+    <button id="btnWrite" disabled>直接書き戻し</button>
+    <div class="resctl" title="ゲーム画面の解像度（data/system/Config.tjs の scWidth / scHeight）">
+      <label>解像度</label>
+      <input id="resW" type="number" min="1" step="1" value="1280" />
+      <span>×</span>
+      <input id="resH" type="number" min="1" step="1" value="720" />
+    </div>
+    <span id="status">プロジェクト未読込 — デフォルトのひな形を編集できます</span>
+    <div class="tabs" id="tabs">
+      <div class="tab active" data-screen="title">title</div>
+      <div class="tab" data-screen="cg">cg</div>
+      <div class="tab" data-screen="replay">replay</div>
+      <div class="tab" data-screen="config">config</div>
+    </div>
+  </header>
+  <main>
+    <div id="stageWrap"><div id="stageBox"><div id="stage"></div></div></div>
+    <aside>
+      <div class="sec" id="inspector"></div>
+      <div class="sec" id="traySec">
+        <h2>アセット差し替え (<span id="trayName">title</span>)</h2>
+        <div class="tray" id="tray"></div>
+        <h2>アセット追加</h2>
+        <div class="addAsset">
+          <input id="addDir" type="text" title="配置先ディレクトリ（ルート相対）" />
+          <button id="btnAddAsset">画像を追加…</button>
+        </div>
+        <div class="tray" id="customTray"></div>
+      </div>
+      <div class="sec" id="projTraySec">
+        <h2>プロジェクト画像を差し替え <span id="projTrayCount"></span></h2>
+        <div class="addAsset">
+          <input id="projFilter" type="text" title="パスで絞り込み" placeholder="パスで絞り込み（例: system, title, bgimage）" />
+        </div>
+        <div class="tray" id="projTray"></div>
+      </div>
+      <div class="sec" id="previewWrap">
+        <h2>生成プレビュー (<span id="previewName">title.ks</span>)</h2>
+        <pre id="preview"></pre>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<script type="module">
+import { defaultTitleModel, defaultCgModel, defaultReplayModel, defaultConfigModel, computeConfigX } from './src/models.js';
+import { emitTitle, emitCg, emitReplay, emitConfig } from './src/emit.js';
+import { parseTitle, parseCg, parseReplay, parseConfig } from './src/parse.js';
+import { makeZip } from './src/zip.js';
+import { supportsPicker, openViaPicker, openViaFileList, writeFiles, resolvePath } from './src/project.js';
+
+// On-screen width the stage is fit into (px). SCALE is derived so the editor
+// looks the same size regardless of the project's logical resolution.
+const STAGE_PX_W = 794; // ≈ 1280 * 0.62 (the original fixed scale)
+let SCALE = 0.62;       // recomputed by applyRes() from state.res
+const $ = (s) => document.querySelector(s);
+const el = (tag, props = {}, kids = []) => { const e = Object.assign(document.createElement(tag), props); for (const k of kids) e.append(k); return e; };
+
+const state = {
+  screen: 'title',
+  proj: null,
+  template: null,
+  models: { title: defaultTitleModel(), cg: defaultCgModel(), replay: defaultReplayModel(), config: defaultConfigModel() },
+  selected: null, // { kind, ref } describing the selected sprite
+  assets: new Map(), // rootRelPath -> { url, blob } user-replaced image, overrides project art
+  projFilter: '', // path substring filter for the project-image browser
+  res: { w: 1280, h: 720 }, // logical game resolution (Config.tjs scWidth/scHeight)
+  // Preview-only selected index per config column: which button shows the ON
+  // image (c_set.png) vs OFF (c_btn.gif). A value below the column's start index
+  // means "all off". Not part of ConfigModel — never emitted (§3.5: emit is
+  // var-referenced, selection is runtime state); purely to preview the swap.
+  cfgSel: { bgm: -1, se: -1, ch: 0, auto: 0 },
+};
+
+// ---- asset resolution (mirror of Tyrano's base dirs) ----------------------
+// Replaced assets (state.assets) win over the loaded project, so drops show live
+// on the canvas — and work even before any project is opened (edit from defaults).
+function imgURL(ref, baseDir) {
+  if (!ref) return null;
+  const key = resolvePath(baseDir, ref);
+  if (state.assets.has(key)) return state.assets.get(key).url;
+  return state.proj ? state.proj.images.get(key) || null : null;
+}
+const titleBgBase = 'data/bgimage';
+const imageBase = 'data/image';
+const scenarioBase = 'data/scenario';
+function configAsset(name) { // resolved from scenario dir via imgPath
+  return imgURL(state.models.config.imgPath + name, scenarioBase);
+}
+
+// ---- stage rendering ------------------------------------------------------
+const stage = $('#stage');
+// Resize the 1280×720-assumed stage to the project's logical resolution and
+// recompute SCALE so the on-screen editor stays a constant width. x/y in the
+// .ks are absolute px in this space, so the stage MUST match Config.tjs.
+function applyRes() {
+  SCALE = STAGE_PX_W / state.res.w;
+  stage.style.width = state.res.w + 'px';
+  stage.style.height = state.res.h + 'px';
+  stage.style.transform = `scale(${SCALE})`;
+  sizeBox();
+}
+function sizeBox() { $('#stageBox').style.width = state.res.w * SCALE + 'px'; $('#stageBox').style.height = state.res.h * SCALE + 'px'; }
+applyRes();
+
+function setBg(url) { stage.style.backgroundImage = url ? `url("${url}")` : 'none'; stage.style.background = url ? `#000 url("${url}") center/cover no-repeat` : '#000'; }
+
+function makeSprite(opts) {
+  // opts: { url, x, y, w, h, label, selKey, onMove(dx,dy), fields }
+  const s = el('div', { className: 'sprite' + (opts.selKey && sameSel(opts.selKey) ? ' selected' : '') });
+  s.style.left = opts.x + 'px'; s.style.top = opts.y + 'px';
+  if (opts.w) s.style.width = opts.w + 'px';
+  if (opts.h) s.style.height = opts.h + 'px';
+  if (opts.url) {
+    // Pin the sprite to the image's natural px once it loads. Without an
+    // explicit width the abs-positioned sprite is width:auto (shrink-to-fit),
+    // which the browser caps at (stage width − left); dragged near the right
+    // edge that cap falls below the image's natural width and — since
+    // `.sprite img` is width:100% — the image visibly shrinks. Fixed px avoids it.
+    s.append(el('img', { src: opts.url, onload: opts.w ? null : (e) => { s.style.width = e.target.naturalWidth + 'px'; s.style.height = e.target.naturalHeight + 'px'; } }));
+    if (!opts.w) { s.style.width = 'auto'; s.style.height = 'auto'; }
+  } else if (opts.text != null) {
+    // Text-content sprite (config text-speed sample). Sized to its one line so
+    // it stays fully visible at any position; never wraps.
+    s.classList.add('txt');
+    s.textContent = opts.text;
+    s.style.width = 'auto'; s.style.height = 'auto';
+  } else {
+    s.classList.add('ph');
+    if (!opts.w) { s.style.width = '120px'; s.style.height = '40px'; }
+    s.textContent = opts.label || '?';
+  }
+  if (opts.selKey) {
+    s.addEventListener('pointerdown', (e) => startDrag(e, opts, s));
+  } else {
+    s.style.cursor = 'default';
+  }
+  return s;
+}
+
+function sameSel(k) { return state.selected && state.selected.kind === k.kind && state.selected.ref === k.ref; }
+
+let drag = null;
+function startDrag(e, opts, node) {
+  e.preventDefault();
+  select(opts.selKey, node);
+  // Read the node's current on-screen position, not opts.x/y — those are a
+  // one-time snapshot from when the sprite was created and go stale after
+  // the first drag (which moves the node/model without re-rendering).
+  const ox = parseFloat(node.style.left) || 0;
+  const oy = parseFloat(node.style.top) || 0;
+  drag = { opts, node, sx: e.clientX, sy: e.clientY, ox, oy };
+  node.setPointerCapture(e.pointerId);
+  node.style.cursor = 'grabbing';
+}
+stage.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const nx = Math.round(drag.ox + (e.clientX - drag.sx) / SCALE);
+  const ny = Math.round(drag.oy + (e.clientY - drag.sy) / SCALE);
+  drag.node.style.left = nx + 'px'; drag.node.style.top = ny + 'px';
+  drag.opts.onMove(nx, ny);
+  refreshPreview();
+});
+stage.addEventListener('pointerup', () => { if (drag) { drag.node.style.cursor = 'grab'; drag = null; renderInspector(); } });
+
+// ---- per-screen render ----------------------------------------------------
+function render() {
+  stage.innerHTML = '';
+  ({ title: renderTitle, cg: renderMenu, replay: renderMenu, config: renderConfig }[state.screen])();
+  renderInspector();
+  renderTray();
+  renderCustomTray();
+  renderProjTray();
+  refreshPreview();
+}
+// Canvas + preview only, leaving the inspector DOM intact. Used by live-typed
+// parametric fields: a full render() rebuilds the inspector inputs and steals
+// focus mid-edit (a digit per keystroke would blur the box).
+function renderStageOnly() {
+  stage.innerHTML = '';
+  ({ title: renderTitle, cg: renderMenu, replay: renderMenu, config: renderConfig }[state.screen])();
+  refreshPreview();
+}
+
+// ---- AssetTray ------------------------------------------------------------
+// Each slot = a required image referenced by the current screen. Its zip/write
+// target is the RESOLVED root-relative path — so replacing keeps the fixed
+// filename (DESIGN §3.4: replace content, not name).
+function assetSlots() {
+  const m = state.models[state.screen];
+  const slots = [];
+  if (state.screen === 'title') {
+    slots.push({ label: '背景 (bg)', ref: m.bg, baseDir: titleBgBase });
+    m.buttons.forEach((b, i) => {
+      slots.push({ label: `btn${i + 1} graphic`, ref: b.graphic, baseDir: imageBase });
+      if (b.enterimg) slots.push({ label: `btn${i + 1} enterimg`, ref: b.enterimg, baseDir: imageBase });
+    });
+  } else if (state.screen === 'config') {
+    // Fixed §3.4 asset set — all under data/image/config/ via imgPath.
+    const names = ['c_btn.gif', 'c_set.png', 'bg_config.png', 'c_btn_back.png', 'c_btn_back2.png',
+      'set1.png', 'set2.png', 'c_skipoff.png', 'c_skipon.png', 'label_cg.png',
+      'menu_button_close.png', 'menu_button_close2.png'];
+    for (const n of names) slots.push({ label: n, ref: m.imgPath + n, baseDir: scenarioBase });
+  } else { // cg / replay
+    slots.push({ label: '背景 (bg)', ref: m.bg, baseDir: scenarioBase });
+    slots.push({ label: 'ラベル画像', ref: m.label.img, baseDir: imageBase });
+    slots.push({ label: 'close graphic', ref: m.close.graphic, baseDir: imageBase });
+    if (m.close.enterimg) slots.push({ label: 'close enterimg', ref: m.close.enterimg, baseDir: imageBase });
+    m.cells.forEach((c, i) => slots.push({ label: `cell${i + 1}`, ref: c.graphic.split(',')[0], baseDir: 'data/bgimage' }));
+  }
+  return slots.map((s) => ({ ...s, key: resolvePath(s.baseDir, s.ref) }));
+}
+
+const assetInput = el('input', { type: 'file', accept: 'image/*', hidden: true });
+document.body.append(assetInput);
+let pendingSlot = null;
+assetInput.addEventListener('change', () => {
+  if (pendingSlot && assetInput.files[0]) replaceAsset(pendingSlot, assetInput.files[0]);
+  assetInput.value = ''; pendingSlot = null;
+});
+
+// Extension of a path/filename, normalized (jpeg→jpg); '' if none.
+function extOf(p) { const m = /\.([^./\\]+)$/.exec(p); return m ? m[1].toLowerCase().replace(/^jpeg$/, 'jpg') : ''; }
+
+function replaceAsset(slot, file) {
+  const prev = state.assets.get(slot.key);
+  if (prev) URL.revokeObjectURL(prev.url);
+  // §3.4: keep the fixed target filename; embed the bytes as-is. If the dropped
+  // file's extension differs from that fixed name, the content type won't match
+  // what the .ks/logic references by string literal — warn but proceed.
+  const want = extOf(slot.key), got = extOf(file.name);
+  const mismatch = !!want && !!got && want !== got;
+  state.assets.set(slot.key, { url: URL.createObjectURL(file), blob: file, mismatch });
+  const fn = slot.key.split('/').pop();
+  if (mismatch) setStatus(`⚠ 拡張子不一致: ${file.name} (.${got}) → 固定名「${fn}」(.${want}) のまま埋め込みます。表示・実行が壊れる場合は .${want} 画像に差し替えてください。`);
+  else setStatus(`差し替え: ${fn} ← ${file.name}`);
+  maybeSyncBtnSize(slot.key);
+  render();
+}
+// Config buttons carry an explicit size (shared per group). When the user imports
+// one of their source images, resize the group to the image's natural px so the
+// preview + emitted width=/height= match the art:
+//   c_skipoff/c_skipon → skip.w/skip.h (shared by both skip sprites)
+//   c_btn.gif          → btnW/btnH     (shared by all 44 grid buttons)
+// Async (naturalWidth needs load), so it re-renders when done; last import wins
+// where a size is shared.
+function maybeSyncBtnSize(key) {
+  const m = state.models.config;
+  let apply;
+  if (/c_skip(off|on)\.png$/.test(key)) apply = (w, h) => { m.skip.w = w; m.skip.h = h; return `skip サイズ`; };
+  else if (/c_btn\.gif$/.test(key)) apply = (w, h) => { m.btnW = w; m.btnH = h; return `ボタンサイズ`; };
+  else return;
+  const a = state.assets.get(key);
+  if (!a) return;
+  const img = new Image();
+  img.onload = () => {
+    const label = apply(img.naturalWidth, img.naturalHeight);
+    setStatus(`${label}を画像に合わせて更新: ${img.naturalWidth}×${img.naturalHeight}`);
+    if (state.screen === 'config') render(); else renderInspector();
+  };
+  img.src = a.url;
+}
+function revertAsset(key) {
+  const a = state.assets.get(key);
+  if (a) { URL.revokeObjectURL(a.url); state.assets.delete(key); render(); }
+}
+
+// ---- add arbitrary new assets (beyond the fixed slots) --------------------
+// Stored in state.assets keyed by their root-relative destination path, marked
+// custom:true so they list separately and export/write-back alongside slots.
+function defaultAddDir() {
+  return { title: 'data/image/title', config: 'data/image/config', cg: 'data/bgimage', replay: 'data/bgimage' }[state.screen];
+}
+const addInput = el('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
+document.body.append(addInput);
+addInput.addEventListener('change', () => {
+  const dir = ($('#addDir').value.trim() || defaultAddDir()).replace(/\/+$/, '');
+  let n = 0;
+  for (const f of addInput.files) {
+    const key = resolvePath('', `${dir}/${f.name}`);
+    const prev = state.assets.get(key);
+    if (prev) URL.revokeObjectURL(prev.url);
+    state.assets.set(key, { url: URL.createObjectURL(f), blob: f, custom: true });
+    n++;
+  }
+  addInput.value = '';
+  if (n) setStatus(`アセット追加: ${n} 点 → ${dir}/`);
+  render();
+});
+
+function renderTray() {
+  $('#trayName').textContent = state.screen;
+  const host = $('#tray'); host.innerHTML = '';
+  for (const slot of assetSlots()) {
+    const asset = state.assets.get(slot.key);
+    const replaced = !!asset;
+    const mismatch = replaced && asset.mismatch;
+    const url = imgURL(slot.ref, slot.baseDir);
+    const row = el('div', { className: 'slot' + (replaced ? ' replaced' : '') + (mismatch ? ' mismatch' : '') });
+    const thumb = el('div', { className: 'thumb' + (url ? '' : ' miss') });
+    if (url) thumb.style.backgroundImage = `url("${url}")`; else thumb.textContent = '?';
+    const fn = slot.key.split('/').pop();
+    const meta = el('div', { className: 'meta' }, [
+      el('div', { className: 'fn', textContent: fn, title: fn }),
+      el('div', { className: 'sub', textContent: slot.label + ' → ' + slot.key }),
+    ]);
+    row.append(thumb, meta);
+    if (mismatch) row.append(el('span', { className: 'warn', textContent: '⚠', title: `拡張子が固定名 .${extOf(slot.key)} と不一致` }));
+    if (replaced) {
+      const rv = el('button', { className: 'revert', textContent: '↺', title: '元に戻す' });
+      rv.addEventListener('click', (e) => { e.stopPropagation(); revertAsset(slot.key); });
+      row.append(rv);
+    }
+    row.addEventListener('click', () => { pendingSlot = slot; assetInput.click(); });
+    row.addEventListener('dragover', (e) => { e.preventDefault(); row.classList.add('drag'); });
+    row.addEventListener('dragleave', () => row.classList.remove('drag'));
+    row.addEventListener('drop', (e) => {
+      e.preventDefault(); row.classList.remove('drag');
+      const f = [...(e.dataTransfer?.files || [])].find((x) => /^image\//.test(x.type));
+      if (f) replaceAsset(slot, f);
+    });
+    host.append(row);
+  }
+  if (!host.childElementCount) host.append(el('div', { className: 'hint', textContent: 'この画面に差し替え可能なアセットはありません。' }));
+}
+
+// Custom-added assets (state.assets entries marked custom:true) — listed apart
+// from the fixed slots, with a ✕ to remove. They export/write like replacements.
+function renderCustomTray() {
+  const inp = $('#addDir');
+  inp.placeholder = defaultAddDir();
+  const host = $('#customTray'); host.innerHTML = '';
+  for (const [key, a] of state.assets) {
+    if (!a.custom) continue;
+    const row = el('div', { className: 'slot' });
+    const thumb = el('div', { className: 'thumb' });
+    thumb.style.backgroundImage = `url("${a.url}")`;
+    const fn = key.split('/').pop();
+    const meta = el('div', { className: 'meta' }, [
+      el('div', { className: 'fn', textContent: fn, title: fn }),
+      el('div', { className: 'sub', textContent: key }),
+    ]);
+    const rm = el('button', { className: 'revert', textContent: '✕', title: '削除' });
+    rm.addEventListener('click', (e) => { e.stopPropagation(); revertAsset(key); });
+    row.append(thumb, meta, rm);
+    host.append(row);
+  }
+  if (!host.childElementCount) host.append(el('div', { className: 'hint', textContent: '追加アセットなし。上のボタンで data/image/** などに新規画像を配置できます。' }));
+}
+
+// ---- project image browser -------------------------------------------------
+// walkHandle (project.js) loads EVERY image in the opened project into
+// proj.images — including engine-side art the four scenario screens never
+// reference (e.g. save/load backgrounds under tyrano/images/system/). This
+// panel lists them all so the user can swap the bytes IN PLACE: the override is
+// keyed by the file's own root-relative path, so it keeps the path/filename
+// (replace content, not name) and exports/writes-back through the same machinery
+// as the fixed slots. No .ks/CSS/layout is generated — pure re-skin.
+const projFileInput = el('input', { type: 'file', accept: 'image/*', hidden: true });
+document.body.append(projFileInput);
+let pendingProjKey = null;
+projFileInput.addEventListener('change', () => {
+  if (pendingProjKey && projFileInput.files[0]) replaceAsset({ key: pendingProjKey }, projFileInput.files[0]);
+  projFileInput.value = ''; pendingProjKey = null;
+});
+
+const PROJ_TRAY_CAP = 300; // guard against listing thousands of DOM rows; filter to narrow
+function renderProjTray() {
+  const host = $('#projTray'); host.innerHTML = '';
+  const countEl = $('#projTrayCount');
+  if (!state.proj) {
+    countEl.textContent = '';
+    host.append(el('div', { className: 'hint', textContent: 'プロジェクトを開くと、エンジン側を含む全画像をここで差し替えできます（例: save/load 背景 tyrano/images/system/…）。' }));
+    return;
+  }
+  const q = state.projFilter.trim().toLowerCase();
+  const all = [...state.proj.images.keys()].filter((k) => !q || k.toLowerCase().includes(q)).sort();
+  const shown = all.slice(0, PROJ_TRAY_CAP);
+  countEl.textContent = `(${all.length}${all.length > PROJ_TRAY_CAP ? ` — 先頭 ${PROJ_TRAY_CAP} 件表示、絞り込んでください` : ''})`;
+  for (const key of shown) {
+    const asset = state.assets.get(key);
+    const replaced = !!asset;
+    const mismatch = replaced && asset.mismatch;
+    const url = replaced ? asset.url : state.proj.images.get(key);
+    const row = el('div', { className: 'slot' + (replaced ? ' replaced' : '') + (mismatch ? ' mismatch' : '') });
+    const thumb = el('div', { className: 'thumb' + (url ? '' : ' miss') });
+    if (url) thumb.style.backgroundImage = `url("${url}")`; else thumb.textContent = '?';
+    const fn = key.split('/').pop();
+    const meta = el('div', { className: 'meta' }, [
+      el('div', { className: 'fn', textContent: fn, title: fn }),
+      el('div', { className: 'sub', textContent: key, title: key }),
+    ]);
+    row.append(thumb, meta);
+    if (mismatch) row.append(el('span', { className: 'warn', textContent: '⚠', title: `拡張子が元ファイル .${extOf(key)} と不一致` }));
+    if (replaced) {
+      const rv = el('button', { className: 'revert', textContent: '↺', title: '元に戻す' });
+      rv.addEventListener('click', (e) => { e.stopPropagation(); revertAsset(key); });
+      row.append(rv);
+    }
+    row.addEventListener('click', () => { pendingProjKey = key; projFileInput.click(); });
+    row.addEventListener('dragover', (e) => { e.preventDefault(); row.classList.add('drag'); });
+    row.addEventListener('dragleave', () => row.classList.remove('drag'));
+    row.addEventListener('drop', (e) => {
+      e.preventDefault(); row.classList.remove('drag');
+      const f = [...(e.dataTransfer?.files || [])].find((x) => /^image\//.test(x.type));
+      if (f) replaceAsset({ key }, f);
+    });
+    host.append(row);
+  }
+}
+
+function renderTitle() {
+  const m = state.models.title;
+  setBg(imgURL(m.bg, titleBgBase));
+  m.buttons.forEach((b, i) => {
+    stage.append(makeSprite({
+      url: imgURL(b.graphic, imageBase), x: b.x, y: b.y, label: b.graphic,
+      selKey: { kind: 'title-btn', ref: i },
+      onMove: (x, y) => { b.x = x; b.y = y; },
+    }));
+  });
+}
+
+function renderMenu() {
+  const m = state.models[state.screen];
+  setBg(imgURL(m.bg, scenarioBase));
+  // label image
+  stage.append(makeSprite({
+    url: imgURL(m.label.img, imageBase), x: m.label.x, y: m.label.y, label: m.label.img,
+    selKey: { kind: 'menu-label', ref: 0 }, onMove: (x, y) => { m.label.x = x; m.label.y = y; },
+  }));
+  // close button
+  stage.append(makeSprite({
+    url: imgURL(m.close.graphic, imageBase), x: m.close.x, y: m.close.y, label: 'close',
+    selKey: { kind: 'menu-close', ref: 0 }, onMove: (x, y) => { m.close.x = x; m.close.y = y; },
+  }));
+  // grid cells (display only)
+  const g = m.grid;
+  m.cells.forEach((c, i) => {
+    const col = i % (g.cols ?? 6), row = Math.floor(i / (g.cols ?? 6));
+    const x = g.left + col * (g.w + (g.gapX ?? 30)), y = g.top + row * (g.h + (g.gapY ?? 30));
+    const first = c.graphic.split(',')[0];
+    stage.append(makeSprite({ url: imgURL(first, 'data/bgimage'), x, y, w: g.w, h: g.h, label: first }));
+  });
+}
+
+function renderConfig() {
+  const m = state.models.config;
+  setBg(configAsset('bg_config.png'));
+  const cx = computeConfigX(m);
+  const off = configAsset('c_btn.gif');
+  const on = configAsset('c_set.png');
+  const rows = [['bgm', m.rowY.bgm, 11], ['se', m.rowY.se, 11], ['ch', m.rowY.ch, 10], ['auto', m.rowY.auto, 10]];
+  for (const [name, y, count] of rows) {
+    // ch/auto have no mute slot (start at config_x[1]); bgm/se include index 0.
+    const startIdx = count === 11 ? 0 : 1;
+    // Preview the selection swap: the button at the slider-chosen index shows the
+    // ON image (c_set.png); the rest stay OFF (c_btn.gif). Below start = all off.
+    const sel = state.cfgSel[name];
+    for (let i = startIdx; i <= 10; i++) {
+      stage.append(makeSprite({ url: i === sel ? on : off, x: cx[i], y, w: m.btnW, h: m.btnH, label: '' }));
+    }
+  }
+  // skip off/on — the emitted graphic= is c_btn.gif, but the engine swaps each
+  // button's src to its own skip image on load (§3.2, config.reference.ks:187).
+  // Preview the swapped images so the user's replaced c_skipoff/c_skipon show live.
+  stage.append(makeSprite({ url: configAsset('c_skipoff.png'), x: m.skip.offX, y: m.skip.offY, w: m.skip.w, h: m.skip.h, label: 'skip off',
+    selKey: { kind: 'cfg-skipoff', ref: 0 }, onMove: (x, y) => { m.skip.offX = x; m.skip.offY = y; } }));
+  stage.append(makeSprite({ url: configAsset('c_skipon.png'), x: m.skip.onX, y: m.skip.onY, w: m.skip.w, h: m.skip.h, label: 'skip on',
+    selKey: { kind: 'cfg-skipon', ref: 0 }, onMove: (x, y) => { m.skip.onX = x; m.skip.onY = y; } }));
+  // back
+  stage.append(makeSprite({ url: configAsset('c_btn_back.png'), x: m.back.x, y: m.back.y, label: 'back',
+    selKey: { kind: 'cfg-back', ref: 0 }, onMove: (x, y) => { m.back.x = x; m.back.y = y; } }));
+  // text-speed sample message (*ch_speed_change). Position is model state and is
+  // emitted into the [position] tag; the string is display-only. Draggable.
+  stage.append(makeSprite({ text: m.textSample.text || 'サンプルテキスト', x: m.textSample.x, y: m.textSample.y, label: 'text sample',
+    selKey: { kind: 'cfg-textsample', ref: 0 }, onMove: (x, y) => { m.textSample.x = x; m.textSample.y = y; } }));
+}
+
+// ---- selection + inspector ------------------------------------------------
+// Updates selection without a full stage rebuild — a full render() during
+// pointerdown would replace the DOM node the drag is about to manipulate,
+// leaving the drag operating on a detached (invisible) element.
+function select(key, node) {
+  state.selected = key;
+  [...stage.children].forEach((c) => c.classList.remove('selected'));
+  node?.classList.add('selected');
+  renderInspector();
+}
+
+function numField(label, obj, prop, onChange) {
+  const inp = el('input', { type: 'number', value: obj[prop] });
+  inp.addEventListener('input', () => { obj[prop] = parseInt(inp.value || '0', 10) || 0; (onChange || (() => {}))(); render(); });
+  return [el('label', { textContent: label }), inp];
+}
+function textField(label, obj, prop, span = false) {
+  const inp = el('input', { type: 'text', value: obj[prop] });
+  inp.className = span ? 'span2' : '';
+  inp.addEventListener('input', () => { obj[prop] = inp.value; render(); });
+  return [el('label', { textContent: label }), inp];
+}
+
+function renderInspector() {
+  const host = $('#inspector'); host.innerHTML = '';
+  if (state.screen === 'config') return renderConfigPanel(host);
+
+  host.append(el('h2', { textContent: 'インスペクター' }));
+  const f = el('div', { className: 'fields' });
+  const sel = state.selected;
+  const m = state.models[state.screen];
+
+  if (state.screen === 'title') {
+    if (!sel || sel.kind !== 'title-btn') { host.append(el('div', { className: 'hint', textContent: 'ボタンを選択して編集。ドラッグで移動。keyfocusは縦位置順に自動採番。' })); return; }
+    const b = m.buttons[sel.ref];
+    f.append(...numField('x', b, 'x'), ...numField('y', b, 'y'));
+    f.append(...textField('graphic', b, 'graphic', true));
+    f.append(...textField('enterimg', b, 'enterimg', true));
+    // route
+    const kindSel = el('select');
+    for (const k of ['target', 'storage', 'role']) kindSel.append(el('option', { value: k, textContent: k, selected: b.route.kind === k }));
+    kindSel.addEventListener('change', () => { b.route = { kind: kindSel.value, value: b.route.value || '', ...(kindSel.value === 'role' && b.route.storage ? { storage: b.route.storage } : {}) }; render(); });
+    f.append(el('label', { textContent: 'route' }), kindSel);
+    f.append(...textField('　value', b.route, 'value', true));
+    if (b.route.kind === 'role') { if (!('storage' in b.route)) b.route.storage = ''; f.append(...textField('　storage', b.route, 'storage', true)); }
+    host.append(f);
+    host.append(el('div', { className: 'hint', textContent: 'bg: ' + m.bg }));
+  } else { // cg / replay
+    const line = (obj, key, prop) => f.append(...numField(prop, obj, prop));
+    if (sel && sel.kind === 'menu-close') { host.append(el('h2', { textContent: 'Close ボタン' })); f.append(...numField('x', m.close, 'x'), ...numField('y', m.close, 'y')); f.append(...textField('graphic', m.close, 'graphic', true)); f.append(...textField('enterimg', m.close, 'enterimg', true)); }
+    else if (sel && sel.kind === 'menu-label') { host.append(el('h2', { textContent: 'ラベル画像' })); f.append(...numField('x', m.label, 'x'), ...numField('y', m.label, 'y')); f.append(...textField('img', m.label, 'img', true)); }
+    else { host.append(el('div', { className: 'hint', textContent: 'ラベル画像 / Close ボタンを選択して編集。グリッドの寸法は下で調整。' })); }
+    // grid geometry always editable
+    f.append(...numField('grid top', m.grid, 'top'), ...numField('grid left', m.grid, 'left'));
+    f.append(...numField('cell w', m.grid, 'w'), ...numField('cell h', m.grid, 'h'));
+  }
+  if (f.childElementCount) host.prepend(f);
+}
+
+function renderConfigPanel(host) {
+  const m = state.models.config;
+  host.append(el('h2', { textContent: 'コンフィグ パラメトリック' }));
+  const f = el('div', { className: 'fields cols3' });
+  const add = (label, obj, prop) => {
+    f.append(el('label', { textContent: label }));
+    const inp = el('input', { type: 'number', value: obj[prop], className: 'span2' });
+    inp.addEventListener('input', () => { obj[prop] = parseInt(inp.value || '0', 10) || 0; renderStageOnly(); });
+    f.append(inp);
+  };
+  add('muteX', m, 'muteX'); add('startX', m, 'startX'); add('gap', m, 'gap');
+  add('btnW', m, 'btnW'); add('btnH', m, 'btnH');
+  add('rowY.bgm', m.rowY, 'bgm'); add('rowY.se', m.rowY, 'se'); add('rowY.ch', m.rowY, 'ch'); add('rowY.auto', m.rowY, 'auto');
+  add('skip.offX', m.skip, 'offX'); add('skip.offY', m.skip, 'offY');
+  add('skip.onX', m.skip, 'onX'); add('skip.onY', m.skip, 'onY');
+  add('skip.w', m.skip, 'w'); add('skip.h', m.skip, 'h');
+  add('back.x', m.back, 'x'); add('back.y', m.back, 'y');
+  add('サンプル文字X', m.textSample, 'x'); add('サンプル文字Y', m.textSample, 'y');
+  f.append(el('label', { textContent: 'imgPath' }));
+  const ip = el('input', { type: 'text', value: m.imgPath, className: 'span2' });
+  ip.addEventListener('input', () => { m.imgPath = ip.value; renderStageOnly(); });
+  f.append(ip);
+  host.append(f);
+  // Preview-only ON/OFF selection per column: slide to highlight one button with
+  // c_set.png (ON); the min position (below the column's start index) = all OFF.
+  // Does not touch the model/emit — pure preview of the selection swap.
+  host.append(el('h2', { textContent: 'プレビュー選択状態 (ON/OFF)' }));
+  const sf = el('div', { className: 'fields cols3' });
+  const addSel2 = (label, name, min) => {
+    sf.append(el('label', { textContent: label }));
+    const wrap = el('div', { className: 'span2', style: 'display:flex;align-items:center;gap:6px' });
+    const inp = el('input', { type: 'range', min, max: 10, value: state.cfgSel[name], style: 'flex:1' });
+    const out = el('span', { style: 'min-width:3ch;text-align:right;color:var(--muted)' });
+    out.textContent = state.cfgSel[name] === min ? 'OFF' : String(state.cfgSel[name]);
+    inp.addEventListener('input', () => { state.cfgSel[name] = parseInt(inp.value, 10); out.textContent = state.cfgSel[name] === min ? 'OFF' : String(state.cfgSel[name]); renderStageOnly(); });
+    wrap.append(inp, out);
+    sf.append(wrap);
+  };
+  addSel2('BGM 音量', 'bgm', -1); addSel2('SE 音量', 'se', -1);
+  addSel2('文字速度', 'ch', 0); addSel2('オート速度', 'auto', 0);
+  host.append(sf);
+  host.append(el('div', { className: 'hint', textContent: 'skip/back はキャンバス上でドラッグ移動も可。グリッド44個は上記スライダーで一括再配置。ON/OFF スライダーは選択状態(c_set.png)のプレビューで、書き出しには影響しません。' }));
+}
+
+// ---- preview + export -----------------------------------------------------
+function emitCurrent() {
+  const m = state.models;
+  switch (state.screen) {
+    case 'title': return emitTitle(m.title);
+    case 'cg': return emitCg(m.cg);
+    case 'replay': return emitReplay(m.replay);
+    case 'config': return emitConfig(m.config, state.template || '');
+  }
+}
+function refreshPreview() {
+  $('#previewName').textContent = state.screen + '.ks';
+  try { $('#preview').textContent = emitCurrent(); }
+  catch (e) { $('#preview').textContent = '// emit error: ' + e.message; }
+}
+function emitAll() {
+  return {
+    'title.ks': emitTitle(state.models.title),
+    'cg.ks': emitCg(state.models.cg),
+    'replay.ks': emitReplay(state.models.replay),
+    'config.ks': emitConfig(state.models.config, state.template),
+  };
+}
+
+// Collect { rootRelPath: bytes } for every user-replaced AND newly-added image asset.
+async function assetFiles() {
+  const out = {};
+  for (const [key, a] of state.assets) out[key] = new Uint8Array(await a.blob.arrayBuffer());
+  return out;
+}
+
+// Full export payload: regenerated .ks at data/scenario/ + replaced images at their
+// resolved data/image/** (etc.) paths.
+// NOTE: the game resolution (Config.tjs scWidth/scHeight) is READ to size the
+// editor stage, but intentionally NOT written — engine config is out of scope,
+// so the user edits Config.tjs themselves.
+async function exportFiles() {
+  const files = {};
+  for (const [n, t] of Object.entries(emitAll())) files[`data/scenario/${n}`] = t;
+  Object.assign(files, await assetFiles());
+  return files;
+}
+
+$('#btnZip').addEventListener('click', async () => {
+  try {
+    const blob = makeZip(await exportFiles());
+    const a = el('a', { href: URL.createObjectURL(blob), download: 'tyrano-ui-export.zip' });
+    document.body.append(a); a.click(); a.remove();
+    setStatus(`ZIP書き出し完了（.ks 4本 + 差し替え画像 ${state.assets.size} 点）`);
+  } catch (e) { setStatus('ZIP書き出し失敗: ' + e.message); }
+});
+
+$('#btnWrite').addEventListener('click', async () => {
+  try {
+    if (!state.template) throw new Error('config テンプレート未読込');
+    await writeFiles(state.proj, await exportFiles());
+    setStatus(`書き戻し完了: .ks 4本 + 画像 ${state.assets.size} 点 ✓`);
+  } catch (e) { setStatus('書き戻し失敗: ' + e.message); }
+});
+
+// ---- resolution (Config.tjs scWidth/scHeight, READ-ONLY) ------------------
+// We read the project's resolution to size the editor stage; we never write it
+// back (engine config is out of scope — the user edits Config.tjs themselves).
+const CONFIG_TJS = 'data/system/Config.tjs';
+
+// Mirror the engine's Config.tjs reader (kag.parser.js compileConfig): a setting
+// is LIVE only on a line whose first char (after trim) is ';' — the leading ';'
+// is the enable marker, NOT a comment. '//' starts a comment (rest of line
+// dropped); then ';' and '"' are stripped and the line is split on '='. A line
+// without a leading ';' (or one '//'-commented out) is ignored by the engine.
+// Last assignment wins. Returns null when the key is never set live (→ caller
+// falls back to the engine default 1280/720).
+function tjsInt(text, key) {
+  let val = null;
+  for (const raw of text.split(/\r?\n/)) {
+    let line = raw.trim();
+    if (line === '' || line[0] !== ';') continue;
+    const c = line.indexOf('//'); if (c >= 0) line = line.slice(0, c).trim();
+    line = line.replace(/;/g, '').replace(/"/g, '');
+    const eq = line.indexOf('='); if (eq < 0) continue;
+    if (line.slice(0, eq).trim() === key) {
+      const n = parseInt(line.slice(eq + 1).trim(), 10);
+      if (!Number.isNaN(n)) val = n;
+    }
+  }
+  return val;
+}
+
+function setResolution(w, h, { rerender = true } = {}) {
+  state.res.w = Math.max(1, Math.round(w) || 1280);
+  state.res.h = Math.max(1, Math.round(h) || 720);
+  $('#resW').value = state.res.w;
+  $('#resH').value = state.res.h;
+  applyRes();
+  if (rerender) render();
+}
+$('#resW').addEventListener('input', () => setResolution(parseInt($('#resW').value, 10), state.res.h));
+$('#resH').addEventListener('input', () => setResolution(state.res.w, parseInt($('#resH').value, 10)));
+
+// ---- project open ---------------------------------------------------------
+function setStatus(t) { $('#status').textContent = t; }
+
+function ingest(proj) {
+  state.proj = proj;
+  const T = (p) => proj.text(p);
+  const S = 'data/scenario/';
+  if (T(S + 'title.ks')) state.models.title = parseTitle(T(S + 'title.ks'));
+  if (T(S + 'cg.ks')) state.models.cg = parseCg(T(S + 'cg.ks'));
+  if (T(S + 'replay.ks')) state.models.replay = parseReplay(T(S + 'replay.ks'));
+  if (T(S + 'config.ks')) state.models.config = parseConfig(T(S + 'config.ks'));
+  // Match the editor stage to the project's real resolution (else exported
+  // x/y would be in the wrong coordinate space).
+  const tjs = T(CONFIG_TJS);
+  if (tjs) setResolution(tjsInt(tjs, 'scWidth') ?? 1280, tjsInt(tjs, 'scHeight') ?? 720, { rerender: false });
+  $('#btnZip').disabled = false;
+  $('#btnWrite').disabled = !proj.writable;
+  setStatus(`読込完了: ${proj.images.size} 画像 / ${proj.texts.size} ks` + (proj.writable ? '（書き戻し可）' : '（読み取りのみ）'));
+  render();
+}
+
+$('#btnOpen').addEventListener('click', async () => {
+  if (!supportsPicker()) { setStatus('このブラウザは directory picker 非対応 — 「フォルダ読込」を使用'); return; }
+  try { setStatus('読込中…'); ingest(await openViaPicker()); }
+  catch (e) { if (e.name !== 'AbortError') setStatus('読込失敗: ' + e.message); }
+});
+$('#btnAddAsset').addEventListener('click', () => addInput.click());
+$('#btnOpenFolder').addEventListener('click', () => $('#folderInput').click());
+$('#folderInput').addEventListener('change', async (e) => {
+  if (!e.target.files.length) return;
+  setStatus('読込中…'); ingest(await openViaFileList(e.target.files));
+});
+
+// project-image browser filter
+$('#projFilter').addEventListener('input', (e) => { state.projFilter = e.target.value; renderProjTray(); });
+
+// ---- tabs -----------------------------------------------------------------
+$('#tabs').addEventListener('click', (e) => {
+  const t = e.target.closest('.tab'); if (!t) return;
+  [...$('#tabs').children].forEach((c) => c.classList.toggle('active', c === t));
+  state.screen = t.dataset.screen; state.selected = null; render();
+});
+
+// ---- boot -----------------------------------------------------------------
+(async function boot() {
+  if (!supportsPicker()) $('#btnWrite').title = 'File System Access 非対応ブラウザでは使用不可';
+  try {
+    state.template = await (await fetch('./src/templates/config.template.ks')).text();
+    $('#btnZip').disabled = false; // emit works from defaults; no project needed to export
+  } catch { setStatus('config テンプレートの取得に失敗（http で配信してください）'); }
+  render();
+})();
+</script>
+</body>
+</html>

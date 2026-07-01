@@ -1,0 +1,76 @@
+#!/usr/bin/env node
+// Emitter/parser smoke test (no browser). Round-trips the stock project through
+// parse -> model -> emit and asserts key invariants + the DESIGN §6 acceptance
+// checks. Complements tools/verify (which checks rendered geometry in a real engine).
+//
+//   node tools/selftest.mjs
+
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { defaultConfigModel, computeConfigX } from '../app/src/models.js';
+import { emitTitle, emitConfig, emitCg, emitReplay } from '../app/src/emit.js';
+import { parseTitle, parseConfig, parseCg, parseReplay } from '../app/src/parse.js';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SCEN = path.join(HERE, '..', 'tyranoscript_v603b', 'data', 'scenario');
+const TEMPLATE = path.join(HERE, '..', 'app', 'src', 'templates', 'config.template.ks');
+
+let fails = 0;
+const ok = (cond, msg) => { console.log(`${cond ? '✓' : '✗'} ${msg}`); if (!cond) fails++; };
+
+const read = (f) => readFile(path.join(SCEN, f), 'utf8');
+
+async function main() {
+  const template = await readFile(TEMPLATE, 'utf8');
+
+  // --- title: parse stock -> re-emit -> re-parse, values stable ---
+  const t0 = parseTitle(await read('title.ks'));
+  ok(t0.buttons.length === 5, `title: parsed 5 buttons (got ${t0.buttons.length})`);
+  ok(t0.buttons[0].route.kind === 'target' && t0.buttons[0].route.value === 'gamestart', 'title: btn0 -> target gamestart');
+  ok(t0.buttons[1].route.kind === 'role' && t0.buttons[1].route.value === 'load', 'title: btn1 -> role load');
+  ok(t0.buttons[4].route.kind === 'role' && t0.buttons[4].route.storage === 'config.ks', 'title: btn4 -> sleepgame+config.ks');
+  const t1 = parseTitle(emitTitle(t0));
+  ok(JSON.stringify(t0.buttons) === JSON.stringify(t1.buttons), 'title: parse->emit->parse is stable');
+
+  // --- config: parse stock derives the default parametric surface ---
+  const c0 = parseConfig(await read('config.ks'));
+  const cd = defaultConfigModel();
+  ok(c0.muteX === cd.muteX && c0.startX === cd.startX && c0.gap === cd.gap, `config: muteX/startX/gap = ${c0.muteX}/${c0.startX}/${c0.gap}`);
+  ok(JSON.stringify(c0.rowY) === JSON.stringify(cd.rowY), 'config: rowY matches stock');
+  ok(c0.skip.offX === 400 && c0.skip.w === 170 && c0.back.x === 1160, 'config: skip/back coords parsed');
+
+  // --- config emit acceptance checks (DESIGN §6) ---
+  const cfg = emitConfig(c0, template);
+  const cx = computeConfigX(c0);
+  ok(cx.length === 11, `config: config_x has 11 entries`);
+  ok(cfg.includes(`[${cx.join(', ')}]`), 'config: emitted config_x array present');
+  const noBom = cfg.charCodeAt(0) !== 0xFEFF;
+  ok(noBom, 'config: no UTF-8 BOM');
+  // no duplicate buttons: each name= appears once
+  const names = [...cfg.matchAll(/name="([^"]+)"/g)].map((m) => m[1]);
+  ok(new Set(names).size === names.length, `config: no duplicate name= (${names.length} buttons)`);
+  // Each four-column group (bgmvol/sevol/ch/auto) must have a reset selector
+  // $(".grp") and a dynamic highlight selector $(".grp_"+tf...). Per-value classes
+  // (bgmvol_10 …) are selected dynamically, so we check the group, not each literal.
+  const groups = [...new Set(names.flatMap((n) => n.split(',')).filter((n) => /_/.test(n) && !/^unread/.test(n) && !/_img_/.test(n)).map((n) => n.replace(/_[^_]+$/, '')))];
+  const badGroup = groups.filter((g) => !cfg.includes(`$(".${g}")`) || !cfg.includes(`$(".${g}_"`));
+  ok(badGroup.length === 0, `config: every column group has reset+highlight selectors (bad: ${badGroup.join(',') || 'none'})`);
+  // no leftover template placeholders
+  ok(!/\{\{\w+\}\}/.test(cfg), 'config: no unresolved template placeholders');
+
+  // --- cg / replay round-trip ---
+  const cg = parseCg(await read('cg.ks'));
+  ok(cg.close.x === 1150 && cg.close.y === 40, 'cg: close button parsed (1150,40)');
+  ok(/label_cg\.png/.test(cg.label.img), 'cg: label image parsed');
+  ok(emitCg(cg).includes('[cg_image_button'), 'cg: emit contains grid macro calls');
+  const rp = parseReplay(await read('replay.ks'));
+  ok(/label_recollection\.png/.test(rp.label.img), 'replay: label image parsed');
+  ok(emitReplay(rp).includes('[replay_image_button'), 'replay: emit contains grid macro calls');
+
+  console.log(fails === 0 ? '\n✅ selftest PASS' : `\n❌ selftest FAIL (${fails})`);
+  process.exit(fails === 0 ? 0 : 1);
+}
+
+main().catch((e) => { console.error(e); process.exit(2); });
