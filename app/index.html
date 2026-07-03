@@ -37,6 +37,9 @@
   .fields label { color:var(--muted); }
   .fields input, .fields select { width:100%; background:#1b1c24; color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:3px 6px; }
   .fields .span2 { grid-column:2 / span 2; }
+  /* number fields are also horizontal scrubbers: drag to change, click to type */
+  .fields input.scrub:not(:focus) { cursor:ew-resize; }
+  .fields label.scrub { cursor:ew-resize; user-select:none; }
   #previewWrap { flex:1; min-height:120px; display:flex; flex-direction:column; }
   #preview { flex:1; margin:0; padding:10px 12px; overflow:auto; background:#15161c; color:#cdd3e6; font:11px/1.45 "Cascadia Code", ui-monospace, monospace; white-space:pre; }
   .hint { padding:10px 12px; color:var(--muted); }
@@ -82,6 +85,10 @@
       <div class="tab" data-screen="cg">cg</div>
       <div class="tab" data-screen="replay">replay</div>
       <div class="tab" data-screen="config">config</div>
+      <div class="tab" data-screen="menu">menu(sys)</div>
+      <div class="tab" data-screen="save">save(sys)</div>
+      <div class="tab" data-screen="load">load(sys)</div>
+      <div class="tab" data-screen="backlog">backlog(sys)</div>
     </div>
   </header>
   <main>
@@ -114,9 +121,9 @@
 </div>
 
 <script type="module">
-import { defaultTitleModel, defaultCgModel, defaultReplayModel, defaultConfigModel, computeConfigX } from './src/models.js';
-import { emitTitle, emitCg, emitReplay, emitConfig } from './src/emit.js';
-import { parseTitle, parseCg, parseReplay, parseConfig } from './src/parse.js';
+import { defaultTitleModel, defaultCgModel, defaultReplayModel, defaultConfigModel, defaultMenuScreenModel, defaultSaveScreenModel, defaultLoadScreenModel, defaultBacklogScreenModel, computeConfigX } from './src/models.js';
+import { emitTitle, emitCg, emitReplay, emitConfig, emitMenuScreen, emitSysScreen } from './src/emit.js';
+import { parseTitle, parseCg, parseReplay, parseConfig, parseMenuScreen, parseSysScreen } from './src/parse.js';
 import { makeZip } from './src/zip.js';
 import { supportsPicker, openViaPicker, openViaFileList, writeFiles, resolvePath } from './src/project.js';
 
@@ -131,7 +138,9 @@ const state = {
   screen: 'title',
   proj: null,
   template: null,
-  models: { title: defaultTitleModel(), cg: defaultCgModel(), replay: defaultReplayModel(), config: defaultConfigModel() },
+  menuTemplate: null, // tyrano/html/menu.html verbatim template (PoC system screen)
+  sysTemplates: { save: null, load: null, backlog: null }, // tyrano/html/{save,load,backlog}.html templates
+  models: { title: defaultTitleModel(), cg: defaultCgModel(), replay: defaultReplayModel(), config: defaultConfigModel(), menu: defaultMenuScreenModel(), save: defaultSaveScreenModel(), load: defaultLoadScreenModel(), backlog: defaultBacklogScreenModel() },
   selected: null, // { kind, ref } describing the selected sprite
   assets: new Map(), // rootRelPath -> { url, blob } user-replaced image, overrides project art
   projFilter: '', // path substring filter for the project-image browser
@@ -237,7 +246,7 @@ stage.addEventListener('pointerup', () => { if (drag) { drag.node.style.cursor =
 // ---- per-screen render ----------------------------------------------------
 function render() {
   stage.innerHTML = '';
-  ({ title: renderTitle, cg: renderMenu, replay: renderMenu, config: renderConfig }[state.screen])();
+  ({ title: renderTitle, cg: renderMenu, replay: renderMenu, config: renderConfig, menu: renderMenuScreen, save: renderSysScreen, load: renderSysScreen, backlog: renderSysScreen }[state.screen])();
   renderInspector();
   renderTray();
   renderCustomTray();
@@ -249,7 +258,7 @@ function render() {
 // focus mid-edit (a digit per keystroke would blur the box).
 function renderStageOnly() {
   stage.innerHTML = '';
-  ({ title: renderTitle, cg: renderMenu, replay: renderMenu, config: renderConfig }[state.screen])();
+  ({ title: renderTitle, cg: renderMenu, replay: renderMenu, config: renderConfig, menu: renderMenuScreen, save: renderSysScreen, load: renderSysScreen, backlog: renderSysScreen }[state.screen])();
   refreshPreview();
 }
 
@@ -272,6 +281,24 @@ function assetSlots() {
       'set1.png', 'set2.png', 'c_skipoff.png', 'c_skipon.png', 'label_cg.png',
       'menu_button_close.png', 'menu_button_close2.png'];
     for (const n of names) slots.push({ label: n, ref: m.imgPath + n, baseDir: scenarioBase });
+  } else if (state.screen === 'menu') {
+    // System-screen images under tyrano/images/system/ (byte-swap only). The
+    // hover script derives the `2.png` variant by string, so list both.
+    const withHover = (img) => { slots.push({ label: img, ref: img, baseDir: SYS_BASE }); slots.push({ label: img.replace('.png', '2.png'), ref: img.replace('.png', '2.png'), baseDir: SYS_BASE }); };
+    slots.push({ label: '背景 (bg_base)', ref: m.bg, baseDir: SYS_BASE });
+    slots.push({ label: 'ラベル (label_menu)', ref: m.label.img, baseDir: SYS_BASE });
+    withHover(m.close.img);
+    for (const b of m.buttons) withHover(b.img);
+  } else if (state.screen === 'save' || state.screen === 'load' || state.screen === 'backlog') {
+    // System-screen images under tyrano/images/system/ (byte-swap only). Only the
+    // close button is inside `.menu_item`, so only it gets a `2.png` hover variant;
+    // the scroll arrows are `.button_smart` (no hover swap).
+    slots.push({ label: `背景 (${m.bg})`, ref: m.bg, baseDir: SYS_BASE });
+    slots.push({ label: `ラベル (${m.label.img})`, ref: m.label.img, baseDir: SYS_BASE });
+    slots.push({ label: m.close.img, ref: m.close.img, baseDir: SYS_BASE });
+    slots.push({ label: m.close.img.replace('.png', '2.png'), ref: m.close.img.replace('.png', '2.png'), baseDir: SYS_BASE });
+    slots.push({ label: m.arrowUp.img, ref: m.arrowUp.img, baseDir: SYS_BASE });
+    slots.push({ label: m.arrowDown.img, ref: m.arrowDown.img, baseDir: SYS_BASE });
   } else { // cg / replay
     slots.push({ label: '背景 (bg)', ref: m.bg, baseDir: scenarioBase });
     slots.push({ label: 'ラベル画像', ref: m.label.img, baseDir: imageBase });
@@ -340,7 +367,7 @@ function revertAsset(key) {
 // Stored in state.assets keyed by their root-relative destination path, marked
 // custom:true so they list separately and export/write-back alongside slots.
 function defaultAddDir() {
-  return { title: 'data/image/title', config: 'data/image/config', cg: 'data/bgimage', replay: 'data/bgimage' }[state.screen];
+  return { title: 'data/image/title', config: 'data/image/config', cg: 'data/bgimage', replay: 'data/bgimage', menu: 'tyrano/images/system', save: 'tyrano/images/system', load: 'tyrano/images/system', backlog: 'tyrano/images/system' }[state.screen];
 }
 const addInput = el('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
 document.body.append(addInput);
@@ -548,6 +575,99 @@ function renderConfig() {
     selKey: { kind: 'cfg-textsample', ref: 0 }, onMove: (x, y) => { m.textSample.x = x; m.textSample.y = y; } }));
 }
 
+// PoC: the engine's menu.html system screen. Unlike the .ks screens, layout is
+// CSS: absolute elements (bg/label) map to draggable sprites; the button column
+// is centered flow (form-controlled top/gap, not per-item drag); the close
+// button is float:right (drag updates its top/right margin).
+const SYS_BASE = 'tyrano/images/system';
+function renderMenuScreen() {
+  const m = state.models.menu;
+  setBg(imgURL(m.bg, SYS_BASE));
+  // Label image — absolute (.img_label_menu left/top), draggable.
+  stage.append(makeSprite({
+    url: imgURL(m.label.img, SYS_BASE), x: m.label.x, y: m.label.y, label: 'label',
+    selKey: { kind: 'ms-label', ref: 0 }, onMove: (x, y) => { m.label.x = x; m.label.y = y; },
+  }));
+  // Menu button column — reproduce the real centered flow: a full-width absolute
+  // container at menu.top, each item a centered block with margin-top:gap. This
+  // mirrors the emitted #tyui_menu_block rules exactly. Preview-only (byte-swap
+  // buttons aren't individually placeable), so pointer-events are disabled.
+  const col = el('div');
+  col.style.cssText = `position:absolute; left:0; top:${m.menu.top}px; width:100%; text-align:center; pointer-events:none;`;
+  for (const b of m.buttons) {
+    const item = el('div'); item.style.cssText = `margin-top:${m.menu.gap}px; text-align:center;`;
+    const url = imgURL(b.img, SYS_BASE);
+    if (url) item.append(el('img', { src: url, style: 'display:inline-block; vertical-align:top;' }));
+    else { const ph = el('div'); ph.style.cssText = 'display:inline-block; padding:8px 20px; background:#333; color:#889; font:11px monospace;'; ph.textContent = b.img; item.append(ph); }
+    col.append(item);
+  }
+  stage.append(col);
+  // Close button — float:right in the engine, so model stores {top,right}. On the
+  // canvas we place it by left = resW - right - naturalWidth and drag back to
+  // top/right. Natural width is known only after the image loads, so re-place then.
+  let closeNode;
+  closeNode = makeSprite({
+    url: imgURL(m.close.img, SYS_BASE), x: 0, y: m.close.top, label: 'close',
+    selKey: { kind: 'ms-close', ref: 0 },
+    onMove: (x, y) => { m.close.top = y; m.close.right = Math.max(0, Math.round(state.res.w - x - closeNode.offsetWidth)); },
+  });
+  stage.append(closeNode);
+  // Anchor from the right edge: left = resW - right - width. The placeholder has
+  // a fixed width (known synchronously once in the DOM); an image sprite gets its
+  // width only after load (makeSprite pins natural px in its own onload). So run
+  // place() now AND again on load. (The earlier code used a 40px provisional
+  // width that was never corrected without an <img>, so the close button jumped
+  // to a wrong x on every re-render — e.g. when editing gap.)
+  const place = () => { closeNode.style.left = Math.round(state.res.w - m.close.right - closeNode.offsetWidth) + 'px'; };
+  place();
+  const cimg = closeNode.querySelector('img');
+  if (cimg) cimg.addEventListener('load', place);
+}
+
+// PoC: the engine's save.html / load.html / backlog.html system screens. Same
+// approach as menu(sys): bg + absolute label (drag), float:right close (drag →
+// top/right), two absolute scroll arrows (drag → left/top). The save-data list /
+// backlog log body is engine-rendered dynamic content — not placeable — so it's
+// shown as a non-interactive placeholder box positioned by its margin-top.
+function renderSysScreen() {
+  const m = state.models[state.screen];
+  setBg(imgURL(m.bg, SYS_BASE));
+  // List / log area placeholder (approximate; engine sizes it via tyrano.css).
+  const listTop = m.log ? m.log.top : m.list.top;
+  const listW = m.log ? 1000 : 1100, listH = m.log ? 450 : 520;
+  const ph = el('div');
+  ph.style.cssText = `position:absolute; left:${Math.round((state.res.w - listW) / 2)}px; top:${listTop}px; width:${listW}px; height:${listH}px; border:2px dashed #4a5568; box-sizing:border-box; display:flex; align-items:center; justify-content:center; color:#5a6a7a; font:12px monospace; pointer-events:none;`;
+  ph.textContent = m.log ? 'ログ本体（エンジン描画・位置のみプレビュー）' : 'セーブデータ一覧（エンジン描画・位置のみプレビュー）';
+  stage.append(ph);
+  // Label image — absolute (.img_label_*), draggable.
+  stage.append(makeSprite({
+    url: imgURL(m.label.img, SYS_BASE), x: m.label.x, y: m.label.y, label: 'label',
+    selKey: { kind: 'sys-label', ref: 0 }, onMove: (x, y) => { m.label.x = x; m.label.y = y; },
+  }));
+  // Scroll arrows — absolute (.button_smart), draggable.
+  stage.append(makeSprite({
+    url: imgURL(m.arrowUp.img, SYS_BASE), x: m.arrowUp.left, y: m.arrowUp.top, label: '▲',
+    selKey: { kind: 'sys-arrowUp', ref: 0 }, onMove: (x, y) => { m.arrowUp.left = x; m.arrowUp.top = y; },
+  }));
+  stage.append(makeSprite({
+    url: imgURL(m.arrowDown.img, SYS_BASE), x: m.arrowDown.left, y: m.arrowDown.top, label: '▼',
+    selKey: { kind: 'sys-arrowDown', ref: 0 }, onMove: (x, y) => { m.arrowDown.left = x; m.arrowDown.top = y; },
+  }));
+  // Close button — float:right; store {top,right}, place right-anchored (same as
+  // menu: left = resW - right - naturalWidth, re-placed after the image loads).
+  let closeNode;
+  closeNode = makeSprite({
+    url: imgURL(m.close.img, SYS_BASE), x: 0, y: m.close.top, label: 'close',
+    selKey: { kind: 'sys-close', ref: 0 },
+    onMove: (x, y) => { m.close.top = y; m.close.right = Math.max(0, Math.round(state.res.w - x - closeNode.offsetWidth)); },
+  });
+  stage.append(closeNode);
+  const place = () => { closeNode.style.left = Math.round(state.res.w - m.close.right - closeNode.offsetWidth) + 'px'; };
+  place();
+  const cimg = closeNode.querySelector('img');
+  if (cimg) cimg.addEventListener('load', place);
+}
+
 // ---- selection + inspector ------------------------------------------------
 // Updates selection without a full stage rebuild — a full render() during
 // pointerdown would replace the DOM node the drag is about to manipulate,
@@ -559,10 +679,56 @@ function select(key, node) {
   renderInspector();
 }
 
+// Make a number field draggable: left-click drag on the input (or its label)
+// scrubs the value (1px = 1 step, hold Shift for ×10). A plain click that never
+// crosses the drag threshold still focuses the input for direct typing, and the
+// spinners / keyboard entry are untouched. During a drag we commit via
+// renderStageOnly() (not render()) so the input node we're dragging isn't
+// rebuilt out from under us — same reason live-typed fields use it (see §8.1).
+function makeScrubbable(inp, handles, obj, prop, onChange) {
+  inp.classList.add('scrub');
+  inp.title = 'ドラッグで値変更（Shiftで×10）/ クリックで直接入力';
+  let startX = 0, startVal = 0, dragging = false;
+  const onMove = (e) => {
+    const dx = e.clientX - startX;
+    if (!dragging) {
+      if (Math.abs(dx) < 3) return;        // small jitter → still a click, not a drag
+      dragging = true;
+      document.body.style.cursor = 'ew-resize';
+      inp.blur();                          // drop caret/selection started by mousedown
+    }
+    e.preventDefault();                    // stop text-selection while scrubbing
+    const step = e.shiftKey ? 10 : 1;
+    obj[prop] = startVal + Math.round(dx) * step;
+    inp.value = String(obj[prop]);
+    (onChange || (() => {}))();
+    renderStageOnly();                      // keep the dragged node alive (not render())
+  };
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+    document.body.style.cursor = '';
+    if (dragging) render();                // drag ended → resync the inspector once
+    dragging = false;
+  };
+  const onDown = (e) => {
+    if (e.button !== 0) return;            // left button only
+    startX = e.clientX;
+    startVal = parseInt(inp.value || '0', 10) || 0;
+    dragging = false;
+    // NB: no preventDefault here — a plain click keeps native focus (type to edit)
+    // and the up/down spinners keep working; we only intervene once a drag starts.
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+  for (const h of handles) h.addEventListener('mousedown', onDown);
+}
 function numField(label, obj, prop, onChange) {
   const inp = el('input', { type: 'number', value: obj[prop] });
   inp.addEventListener('input', () => { obj[prop] = parseInt(inp.value || '0', 10) || 0; (onChange || (() => {}))(); render(); });
-  return [el('label', { textContent: label }), inp];
+  const lab = el('label', { textContent: label, className: 'scrub' });
+  makeScrubbable(inp, [lab, inp], obj, prop, onChange);
+  return [lab, inp];
 }
 function textField(label, obj, prop, span = false) {
   const inp = el('input', { type: 'text', value: obj[prop] });
@@ -574,6 +740,8 @@ function textField(label, obj, prop, span = false) {
 function renderInspector() {
   const host = $('#inspector'); host.innerHTML = '';
   if (state.screen === 'config') return renderConfigPanel(host);
+  if (state.screen === 'menu') return renderMenuPanel(host);
+  if (state.screen === 'save' || state.screen === 'load' || state.screen === 'backlog') return renderSysPanel(host);
 
   host.append(el('h2', { textContent: 'インスペクター' }));
   const f = el('div', { className: 'fields' });
@@ -612,10 +780,11 @@ function renderConfigPanel(host) {
   host.append(el('h2', { textContent: 'コンフィグ パラメトリック' }));
   const f = el('div', { className: 'fields cols3' });
   const add = (label, obj, prop) => {
-    f.append(el('label', { textContent: label }));
+    const lab = el('label', { textContent: label, className: 'scrub' });
     const inp = el('input', { type: 'number', value: obj[prop], className: 'span2' });
     inp.addEventListener('input', () => { obj[prop] = parseInt(inp.value || '0', 10) || 0; renderStageOnly(); });
-    f.append(inp);
+    makeScrubbable(inp, [lab, inp], obj, prop, null);
+    f.append(lab, inp);
   };
   add('muteX', m, 'muteX'); add('startX', m, 'startX'); add('gap', m, 'gap');
   add('btnW', m, 'btnW'); add('btnH', m, 'btnH');
@@ -651,6 +820,57 @@ function renderConfigPanel(host) {
   host.append(el('div', { className: 'hint', textContent: 'skip/back はキャンバス上でドラッグ移動も可。グリッド44個は上記スライダーで一括再配置。ON/OFF スライダーは選択状態(c_set.png)のプレビューで、書き出しには影響しません。' }));
 }
 
+// PoC menu(system) parametric panel. Live-typed fields call renderStageOnly()
+// (canvas + preview only) so the input keeps focus, same as the config panel.
+function renderMenuPanel(host) {
+  const m = state.models.menu;
+  host.append(el('h2', { textContent: 'menu (システム画面)' }));
+  const f = el('div', { className: 'fields' });
+  const add = (label, obj, prop) => {
+    const lab = el('label', { textContent: label, className: 'scrub' });
+    const inp = el('input', { type: 'number', value: obj[prop] });
+    inp.addEventListener('input', () => { obj[prop] = parseInt(inp.value || '0', 10) || 0; renderStageOnly(); });
+    makeScrubbable(inp, [lab, inp], obj, prop, null);
+    f.append(lab, inp);
+  };
+  add('ブロック上端 top', m.menu, 'top');
+  add('ボタン間隔 gap', m.menu, 'gap');
+  add('close 上 top', m.close, 'top');
+  add('close 右 right', m.close, 'right');
+  add('ラベル x', m.label, 'x');
+  add('ラベル y', m.label, 'y');
+  host.append(f);
+  host.append(el('div', { className: 'hint', textContent: 'ラベル画像と close ボタンはキャンバス上でドラッグ移動も可。メニューボタン列は中央寄せフローのため個別移動は不可（top/間隔で調整、画像はアセットで差し替え）。出力は tyrano/html/menu.html（#menu_menu_wrapper にスコープした style を注入。共有 CSS は変更しません）。' }));
+}
+
+// PoC save/load/backlog(system) parametric panel. Same live-typed → renderStageOnly()
+// pattern as the menu panel. Elements are also draggable on the canvas.
+function renderSysPanel(host) {
+  const kind = state.screen;
+  const m = state.models[kind];
+  host.append(el('h2', { textContent: `${kind} (システム画面)` }));
+  const f = el('div', { className: 'fields' });
+  const add = (label, obj, prop) => {
+    const lab = el('label', { textContent: label, className: 'scrub' });
+    const inp = el('input', { type: 'number', value: obj[prop] });
+    inp.addEventListener('input', () => { obj[prop] = parseInt(inp.value || '0', 10) || 0; renderStageOnly(); });
+    makeScrubbable(inp, [lab, inp], obj, prop, null);
+    f.append(lab, inp);
+  };
+  add('ラベル x', m.label, 'x');
+  add('ラベル y', m.label, 'y');
+  add('close 上 top', m.close, 'top');
+  add('close 右 right', m.close, 'right');
+  add('▲上 left', m.arrowUp, 'left');
+  add('▲上 top', m.arrowUp, 'top');
+  add('▼下 left', m.arrowDown, 'left');
+  add('▼下 top', m.arrowDown, 'top');
+  if (kind === 'backlog') add('ログ上端 top', m.log, 'top');
+  else add('一覧上端 top', m.list, 'top');
+  host.append(f);
+  host.append(el('div', { className: 'hint', textContent: `ラベル・close・スクロール矢印はキャンバス上でドラッグ移動も可。${kind === 'backlog' ? 'ログ本体' : 'セーブデータ一覧'}はエンジン描画のため位置のみ調整（内容はプレビューしません）。出力は tyrano/html/${kind}.html（#menu_${kind}_wrapper にスコープした style を注入。共有 CSS は変更しません）。` }));
+}
+
 // ---- preview + export -----------------------------------------------------
 function emitCurrent() {
   const m = state.models;
@@ -659,10 +879,14 @@ function emitCurrent() {
     case 'cg': return emitCg(m.cg);
     case 'replay': return emitReplay(m.replay);
     case 'config': return emitConfig(m.config, state.template || '');
+    case 'menu': return state.menuTemplate ? emitMenuScreen(m.menu, state.menuTemplate) : '// menu テンプレート未読込（http で配信してください）';
+    case 'save': case 'load': case 'backlog':
+      return state.sysTemplates[state.screen] ? emitSysScreen(m[state.screen], state.sysTemplates[state.screen]) : `// ${state.screen} テンプレート未読込（http で配信してください）`;
   }
 }
+const SYS_SCREENS = ['menu', 'save', 'load', 'backlog'];
 function refreshPreview() {
-  $('#previewName').textContent = state.screen + '.ks';
+  $('#previewName').textContent = SYS_SCREENS.includes(state.screen) ? `tyrano/html/${state.screen}.html` : state.screen + '.ks';
   try { $('#preview').textContent = emitCurrent(); }
   catch (e) { $('#preview').textContent = '// emit error: ' + e.message; }
 }
@@ -690,6 +914,12 @@ async function assetFiles() {
 async function exportFiles() {
   const files = {};
   for (const [n, t] of Object.entries(emitAll())) files[`data/scenario/${n}`] = t;
+  // PoC system screens: {menu,save,load,backlog}.html go to the engine's
+  // tyrano/html/, not scenario. Emit only those whose template loaded.
+  if (state.menuTemplate) files['tyrano/html/menu.html'] = emitMenuScreen(state.models.menu, state.menuTemplate);
+  for (const k of ['save', 'load', 'backlog']) {
+    if (state.sysTemplates[k]) files[`tyrano/html/${k}.html`] = emitSysScreen(state.models[k], state.sysTemplates[k]);
+  }
   Object.assign(files, await assetFiles());
   return files;
 }
@@ -761,6 +991,10 @@ function ingest(proj) {
   if (T(S + 'cg.ks')) state.models.cg = parseCg(T(S + 'cg.ks'));
   if (T(S + 'replay.ks')) state.models.replay = parseReplay(T(S + 'replay.ks'));
   if (T(S + 'config.ks')) state.models.config = parseConfig(T(S + 'config.ks'));
+  if (T('tyrano/html/menu.html')) state.models.menu = parseMenuScreen(T('tyrano/html/menu.html'));
+  for (const k of ['save', 'load', 'backlog']) {
+    if (T(`tyrano/html/${k}.html`)) state.models[k] = parseSysScreen(T(`tyrano/html/${k}.html`), k);
+  }
   // Match the editor stage to the project's real resolution (else exported
   // x/y would be in the wrong coordinate space).
   const tjs = T(CONFIG_TJS);
@@ -798,8 +1032,12 @@ $('#tabs').addEventListener('click', (e) => {
   if (!supportsPicker()) $('#btnWrite').title = 'File System Access 非対応ブラウザでは使用不可';
   try {
     state.template = await (await fetch('./src/templates/config.template.ks')).text();
+    state.menuTemplate = await (await fetch('./src/templates/menu.template.html')).text();
+    for (const k of ['save', 'load', 'backlog']) {
+      state.sysTemplates[k] = await (await fetch(`./src/templates/${k}.template.html`)).text();
+    }
     $('#btnZip').disabled = false; // emit works from defaults; no project needed to export
-  } catch { setStatus('config テンプレートの取得に失敗（http で配信してください）'); }
+  } catch { setStatus('テンプレートの取得に失敗（http で配信してください）'); }
   render();
 })();
 </script>

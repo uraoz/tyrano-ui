@@ -9,13 +9,15 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { defaultConfigModel, computeConfigX } from '../app/src/models.js';
-import { emitTitle, emitConfig, emitCg, emitReplay } from '../app/src/emit.js';
-import { parseTitle, parseConfig, parseCg, parseReplay } from '../app/src/parse.js';
+import { defaultConfigModel, defaultSysScreenModel, computeConfigX } from '../app/src/models.js';
+import { emitTitle, emitConfig, emitCg, emitReplay, emitSysScreen } from '../app/src/emit.js';
+import { parseTitle, parseConfig, parseCg, parseReplay, parseSysScreen } from '../app/src/parse.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const SCEN = path.join(HERE, '..', 'tyranoscript_v603b', 'data', 'scenario');
+const ROOT = path.join(HERE, '..', 'tyranoscript_v603b');
+const SCEN = path.join(ROOT, 'data', 'scenario');
 const TEMPLATE = path.join(HERE, '..', 'app', 'src', 'templates', 'config.template.ks');
+const TPL_DIR = path.join(HERE, '..', 'app', 'src', 'templates');
 
 let fails = 0;
 const ok = (cond, msg) => { console.log(`${cond ? '✓' : '✗'} ${msg}`); if (!cond) fails++; };
@@ -68,6 +70,23 @@ async function main() {
   const rp = parseReplay(await read('replay.ks'));
   ok(/label_recollection\.png/.test(rp.label.img), 'replay: label image parsed');
   ok(emitReplay(rp).includes('[replay_image_button'), 'replay: emit contains grid macro calls');
+
+  // --- save/load/backlog(sys) PoC: stock->defaults, emit->parse round-trip ---
+  for (const kind of ['save', 'load', 'backlog']) {
+    const tpl = await readFile(path.join(TPL_DIR, `${kind}.template.html`), 'utf8');
+    const stock = await readFile(path.join(ROOT, 'tyrano', 'html', `${kind}.html`), 'utf8');
+    ok(JSON.stringify(parseSysScreen(stock, kind)) === JSON.stringify(defaultSysScreenModel(kind)),
+      `${kind}: stock (no override block) parses to defaults`);
+    const s0 = defaultSysScreenModel(kind);
+    s0.label.x = 12; s0.close.right = 7; s0.arrowUp.left = 100; s0.arrowDown.top = 22;
+    if (kind === 'backlog') s0.log.top = 99; else s0.list.top = 88;
+    const out = emitSysScreen(s0, tpl);
+    ok(!/\{\{\w+\}\}/.test(out), `${kind}: no unresolved template placeholders`);
+    ok(out.includes(`#menu_${kind}_wrapper`) && !out.includes('!important'),
+      `${kind}: style scoped to wrapper id (no !important)`);
+    ok(JSON.stringify(parseSysScreen(out, kind)) === JSON.stringify(s0),
+      `${kind}: emit->parse round-trip is stable`);
+  }
 
   console.log(fails === 0 ? '\n✅ selftest PASS' : `\n❌ selftest FAIL (${fails})`);
   process.exit(fails === 0 ? 0 : 1);

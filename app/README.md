@@ -4,6 +4,9 @@ Browser app that visually lays out the four scenario-defined UI screens
 (`title` / `cg` / `replay` / `config`) and regenerates their `.ks` files.
 See `../docs/DESIGN.md` for the authoritative spec.
 
+It also has **PoC editors for the engine's HTML+CSS system screens** — `menu(sys)`,
+`save(sys)`, `load(sys)` and `backlog(sys)` tabs. See the notes below and DESIGN §8.4.
+
 ## Run
 
 The app uses native ES modules and `fetch`es the config template, so it must be
@@ -55,8 +58,37 @@ Open `http://localhost:<port>/index.html`.
   stays inside the "replace content, not name" boundary. Reuses the same override
   map + write-back as the fixed slots. Requires a project opened via the picker
   (or フォルダ読込).
+- **menu(sys)** *(PoC — the engine's `tyrano/html/menu.html` system screen)* — unlike
+  the four `.ks` screens this one is HTML+CSS, so it is regenerated as **menu.html**,
+  not `.ks`, and written to `tyrano/html/`. The stock template is kept **verbatim**
+  (structure + hover script); the editor only injects a `<style>` block **scoped to
+  `#menu_menu_wrapper`**, so the shared `tyrano.css` (reused by save/load/backlog) and
+  the engine JS are never touched. Parametric surface: label image `x/y` (absolute →
+  drag on canvas), close button `top/right` (float:right → drag), menu-block `top` +
+  per-item `gap` (centered flow → form fields). The button column is centered flow, so
+  buttons are **byte-swap only, not individually placeable**. Images are the fixed
+  `tyrano/images/system/` set (`bg_base.png`, `label_menu.png`, `menu_button_*` +
+  their hover `*2.png`), replaced via the asset tray like every other slot. `gap`
+  defaults to 26px, which approximates the stock `.menu_item { margin-top: 2% }` at
+  1280px width — it is **not** asserted by `tools/verify`.
+- **save(sys) / load(sys) / backlog(sys)** *(PoC — the engine's `tyrano/html/{save,load,
+  backlog}.html`)* — same fixed-template + scoped-`<style>` approach as menu(sys). Each is
+  regenerated **verbatim** with one `{{STYLE}}` slot filled with a block scoped to that
+  screen's own wrapper id (`#menu_save_wrapper` / `#menu_load_wrapper` /
+  `#menu_backlog_wrapper`), so the shared `tyrano.css` is never touched and the sibling
+  screens are unaffected. save.html and load.html are structurally identical (only the
+  wrapper id + label class differ); backlog.html swaps the save-data list for a `.log_body`.
+  Parametric surface: label image `x/y` (absolute → drag), close button `top/right`
+  (float:right → drag), the two scroll arrows `left/top` (absolute → drag), and the
+  list/log region `top` (its `margin-top`). The save-data list rows / backlog log body are
+  engine-rendered dynamic content, so they're shown as a non-interactive placeholder box
+  (position only) and are **not** placeable. Images are the fixed `tyrano/images/system/`
+  set (`bg_base.png`, `label_{save,load,backlog}.png`, `menu_button_close.png` + its hover
+  `2.png`, `arrow_up.png`, `arrow_down.png`); only the close button is inside `.menu_item`
+  so only it gets a hover variant. Not asserted by `tools/verify` (same caveat as menu).
 - **ZIP書き出し** — download regenerated `.ks` under `data/scenario/` **plus every
-  replaced image at its `data/image/**` path**.
+  replaced image at its `data/image/**` path** (and, when the system-screen templates
+  loaded, `tyrano/html/{menu,save,load,backlog}.html`).
 - **直接書き戻し** — write the four `.ks` and all replaced images straight back into
   the project (Chromium).
 
@@ -68,7 +100,9 @@ Open `http://localhost:<port>/index.html`.
 | `src/emit.js` | KsEmitter — full-regen title/cg/replay, template-regen config |
 | `src/parse.js` | KsParser — pre-populate models from existing `.ks` (DESIGN §5) |
 | `src/templates/config.template.ks` | Verbatim config.ks with `{{…}}` slots for block ② + skip/back + img_path |
-| `src/project.js` | ProjectIO — dir picker / FileList read, path resolution, write-back |
+| `src/templates/menu.template.html` | Verbatim menu.html (PoC) with a single `{{STYLE}}` slot; `emitMenuScreen`/`parseMenuScreen` handle it |
+| `src/templates/{save,load,backlog}.template.html` | Verbatim save/load/backlog.html (PoC) with a single `{{STYLE}}` slot; `emitSysScreen`/`parseSysScreen` handle them |
+| `src/project.js` | ProjectIO — dir picker / FileList read (`.ks`/`.tjs`/`.html`), path resolution, write-back |
 | `src/zip.js` | Dependency-free STORE zip writer |
 | `index.html` | UI: canvas editor, inspector, config parametric panel, live preview |
 

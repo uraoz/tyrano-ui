@@ -51,8 +51,9 @@ async function walkHandle(dirHandle, prefix, proj) {
     } else if (IMG_RE.test(name)) {
       const file = await handle.getFile();
       proj.images.set(rel, URL.createObjectURL(file));
-    } else if (name.endsWith('.ks') || name.endsWith('.tjs')) {
-      // .tjs so we can read data/system/Config.tjs (scWidth/scHeight resolution).
+    } else if (name.endsWith('.ks') || name.endsWith('.tjs') || name.endsWith('.html')) {
+      // .tjs → data/system/Config.tjs (scWidth/scHeight). .html → the engine's
+      // system screens (tyrano/html/menu.html etc.) so we can round-trip them.
       const file = await handle.getFile();
       proj.texts.set(rel, await file.text());
     }
@@ -82,7 +83,7 @@ export async function openViaFileList(fileList) {
   await Promise.all(files.map(async (f) => {
     const rel = stripRoot(f.webkitRelativePath || f.name);
     if (IMG_RE.test(f.name)) proj.images.set(rel, URL.createObjectURL(f));
-    else if (f.name.endsWith('.ks') || f.name.endsWith('.tjs')) proj.texts.set(rel, await f.text());
+    else if (f.name.endsWith('.ks') || f.name.endsWith('.tjs') || f.name.endsWith('.html')) proj.texts.set(rel, await f.text());
   }));
   proj.writable = false;
   return proj;

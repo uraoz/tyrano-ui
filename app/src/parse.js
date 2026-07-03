@@ -7,6 +7,7 @@
 
 import {
   defaultTitleModel, defaultConfigModel, defaultCgModel, defaultReplayModel,
+  defaultMenuScreenModel, defaultSysScreenModel,
 } from './models.js';
 
 // ---- primitive attribute scanning ----------------------------------------
@@ -192,3 +193,68 @@ function parseMenu(text, def) {
 
 export function parseCg(text) { return parseMenu(text, defaultCgModel()); }
 export function parseReplay(text) { return parseMenu(text, defaultReplayModel()); }
+
+/**
+ * parseMenuScreen (PoC) — read the layout surface back from menu.html. Only our
+ * own injected `#tyui-menu-overrides` <style> block is read (stock menu.html has
+ * no such block → every field falls back to the default). Structure/hover/images
+ * are never parsed. Round-trips a previously exported menu.html.
+ */
+export function parseMenuScreen(html) {
+  const m = defaultMenuScreenModel();
+  if (typeof html !== 'string') return m;
+  const num = (re) => { const x = re.exec(html); return x ? parseInt(x[1], 10) : null; };
+  const lx = num(/\.img_label_menu\s*\{[^}]*\bleft:\s*(-?\d+)px/);
+  const ly = num(/\.img_label_menu\s*\{[^}]*\btop:\s*(-?\d+)px/);
+  if (lx != null) m.label.x = lx;
+  if (ly != null) m.label.y = ly;
+  const ct = num(/#tyui_close\s*\{[^}]*\bmargin:\s*(-?\d+)px/);
+  const cr = num(/#tyui_close\s*\{[^}]*\bmargin:\s*-?\d+px\s+(-?\d+)px/);
+  if (ct != null) m.close.top = ct;
+  if (cr != null) m.close.right = cr;
+  const mt = num(/#tyui_menu_block\s*\{[^}]*\bmargin-top:\s*(-?\d+)px/);
+  if (mt != null) m.menu.top = mt;
+  const mg = num(/#tyui_menu_block\s+\.menu_item\s*\{[^}]*\bmargin-top:\s*(-?\d+)px/);
+  if (mg != null) m.menu.gap = mg;
+  return m;
+}
+
+const SYS_LABEL_CLASS = { save: 'img_label_save', load: 'img_label_load', backlog: 'img_label_backlog' };
+
+/**
+ * parseSysScreen (PoC) — read the layout surface back from save/load/backlog.html.
+ * Like parseMenuScreen, only our own injected `#tyui-sys-overrides` <style> block
+ * is read (stock HTML has none → every field falls back to the default). Structure,
+ * hover script, images and the engine-rendered list/log content are never parsed.
+ * Round-trips a previously exported file.
+ */
+export function parseSysScreen(html, kind) {
+  const m = defaultSysScreenModel(kind);
+  if (typeof html !== 'string') return m;
+  const num = (re) => { const x = re.exec(html); return x ? parseInt(x[1], 10) : null; };
+  const lc = SYS_LABEL_CLASS[kind];
+  const lx = num(new RegExp(`\\.${lc}\\s*\\{[^}]*\\bleft:\\s*(-?\\d+)px`));
+  const ly = num(new RegExp(`\\.${lc}\\s*\\{[^}]*\\btop:\\s*(-?\\d+)px`));
+  if (lx != null) m.label.x = lx;
+  if (ly != null) m.label.y = ly;
+  const ct = num(/#tyui_close\s*\{[^}]*\bmargin:\s*(-?\d+)px/);
+  const cr = num(/#tyui_close\s*\{[^}]*\bmargin:\s*-?\d+px\s+(-?\d+)px/);
+  if (ct != null) m.close.top = ct;
+  if (cr != null) m.close.right = cr;
+  const aul = num(/#tyui_arrow_up\s*\{[^}]*\bleft:\s*(-?\d+)px/);
+  const aut = num(/#tyui_arrow_up\s*\{[^}]*\btop:\s*(-?\d+)px/);
+  if (aul != null) m.arrowUp.left = aul;
+  if (aut != null) m.arrowUp.top = aut;
+  const adl = num(/#tyui_arrow_down\s*\{[^}]*\bleft:\s*(-?\d+)px/);
+  const adt = num(/#tyui_arrow_down\s*\{[^}]*\btop:\s*(-?\d+)px/);
+  if (adl != null) m.arrowDown.left = adl;
+  if (adt != null) m.arrowDown.top = adt;
+  if (kind === 'backlog') {
+    const lt = num(/\.log_body\s*\{[^}]*\bmargin-top:\s*(-?\d+)px/);
+    if (lt != null) m.log.top = lt;
+  } else {
+    const lt = num(/\.area_save_list\s*\{[^}]*\bmargin-top:\s*(-?\d+)px/);
+    if (lt != null) m.list.top = lt;
+  }
+  return m;
+}

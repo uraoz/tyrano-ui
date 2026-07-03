@@ -281,3 +281,69 @@ export function emitConfig(m, template) {
   if (leftover) throw new Error(`config template: unresolved placeholder ${leftover[0]}`);
   return out;
 }
+
+/**
+ * emitMenuScreen (PoC) — regenerate `tyrano/html/menu.html` from a MenuScreenModel.
+ * Same philosophy as emitConfig: the template is the stock menu.html VERBATIM
+ * (structure + hover script) with a single `{{STYLE}}` slot. We fill it with a
+ * `<style>` block SCOPED under `#menu_menu_wrapper`, so the shared tyrano.css is
+ * never edited and save/load/backlog (which reuse .menu_item/.img_label/etc.)
+ * are unaffected. Only layout properties are overridden; images are byte-swapped
+ * at their fixed system-path filenames (not referenced here).
+ */
+export function emitMenuScreen(m, template) {
+  const style = [
+    '<style id="tyui-menu-overrides">',
+    `        #menu_menu_wrapper .img_label_menu { left: ${m.label.x}px; top: ${m.label.y}px; }`,
+    `        #menu_menu_wrapper #tyui_close { margin: ${m.close.top}px ${m.close.right}px 0 0; }`,
+    `        #menu_menu_wrapper #tyui_menu_block { margin-top: ${m.menu.top}px; }`,
+    `        #menu_menu_wrapper #tyui_menu_block .menu_item { margin-top: ${m.menu.gap}px; }`,
+    '    </style>',
+  ].join('\n');
+
+  const out = template.replace(/\{\{(\w+)\}\}/g, (_, key) => {
+    if (key !== 'STYLE') throw new Error(`menu template: unknown placeholder {{${key}}}`);
+    return style;
+  });
+  const leftover = out.match(/\{\{\w+\}\}/);
+  if (leftover) throw new Error(`menu template: unresolved placeholder ${leftover[0]}`);
+  return out;
+}
+
+// save/load/backlog: per-screen wrapper id and label class (the rest of the
+// structure is shared). Same fixed-template + scoped-<style> approach as menu.
+const SYS_WRAPPER = { save: 'menu_save_wrapper', load: 'menu_load_wrapper', backlog: 'menu_backlog_wrapper' };
+const SYS_LABEL_CLASS = { save: 'img_label_save', load: 'img_label_load', backlog: 'img_label_backlog' };
+
+/**
+ * emitSysScreen (PoC) — regenerate tyrano/html/{save,load,backlog}.html from a
+ * SysScreenModel. Same contract as emitMenuScreen: the template is the stock
+ * HTML VERBATIM with a single `{{STYLE}}` slot, filled with a `<style>` block
+ * SCOPED under this screen's wrapper id so the shared tyrano.css is untouched and
+ * the sibling system screens are unaffected. Only layout properties (label/close/
+ * arrow positions + the list/log margin-top) are overridden; images are byte-
+ * swapped at their fixed system-path filenames (not referenced here).
+ */
+export function emitSysScreen(m, template) {
+  const kind = m.kind;
+  const w = '#' + SYS_WRAPPER[kind];
+  const lines = [
+    '<style id="tyui-sys-overrides">',
+    `        ${w} .${SYS_LABEL_CLASS[kind]} { left: ${m.label.x}px; top: ${m.label.y}px; }`,
+    `        ${w} #tyui_close { margin: ${m.close.top}px ${m.close.right}px 0 0; }`,
+    `        ${w} #tyui_arrow_up { left: ${m.arrowUp.left}px; top: ${m.arrowUp.top}px; }`,
+    `        ${w} #tyui_arrow_down { left: ${m.arrowDown.left}px; top: ${m.arrowDown.top}px; }`,
+    kind === 'backlog'
+      ? `        ${w} .log_body { margin-top: ${m.log.top}px; }`
+      : `        ${w} .area_save_list { margin-top: ${m.list.top}px; }`,
+    '    </style>',
+  ];
+  const style = lines.join('\n');
+  const out = template.replace(/\{\{(\w+)\}\}/g, (_, key) => {
+    if (key !== 'STYLE') throw new Error(`${kind} template: unknown placeholder {{${key}}}`);
+    return style;
+  });
+  const leftover = out.match(/\{\{\w+\}\}/);
+  if (leftover) throw new Error(`${kind} template: unresolved placeholder ${leftover[0]}`);
+  return out;
+}
