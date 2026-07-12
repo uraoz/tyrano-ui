@@ -67,9 +67,23 @@ async function main() {
   ok(cg.close.x === 1150 && cg.close.y === 40, 'cg: close button parsed (1150,40)');
   ok(/label_cg\.png/.test(cg.label.img), 'cg: label image parsed');
   ok(emitCg(cg).includes('[cg_image_button'), 'cg: emit contains grid macro calls');
+  // stock cells must be the REAL ones, not the model defaults (regression: parse used to
+  // discard them). Stock cg.ks: a 3-image CG then a single-image CG.
+  ok(cg.cells.length === 2 && cg.cells[0].graphic === 'rouka.jpg,room.jpg,title.png' && cg.cells[1].graphic === 'room.jpg',
+    `cg: stock cells parsed verbatim (got ${JSON.stringify(cg.cells)})`);
   const rp = parseReplay(await read('replay.ks'));
   ok(/label_recollection\.png/.test(rp.label.img), 'replay: label image parsed');
   ok(emitReplay(rp).includes('[replay_image_button'), 'replay: emit contains grid macro calls');
+  ok(rp.cells.length === 2 && rp.cells[0].name === 'replay1' && rp.cells[0].graphic === 'cat.jpg' && rp.cells[1].name === 'replay2',
+    `replay: stock cells+names parsed verbatim (got ${JSON.stringify(rp.cells)})`);
+
+  // --- cells round-trip: an N-cell multi-row grid survives emit->parse (count, content,
+  // and inferred cols/gapX/gapY). Exercises the grid-geometry inference on >1 row. ---
+  const grid8 = { ...cg.grid, cols: 6, gapX: 30, gapY: 30, w: 160, h: 140, top: 130, left: 60 };
+  const cells8 = Array.from({ length: 8 }, (_, i) => ({ graphic: `cg${i}.jpg,alt${i}.jpg` }));
+  const rt = parseCg(emitCg({ ...cg, grid: grid8, cells: cells8 }));
+  ok(JSON.stringify(rt.cells) === JSON.stringify(cells8), `cg: 8-cell multi-row cells round-trip (got ${rt.cells.length})`);
+  ok(rt.grid.cols === 6 && rt.grid.gapX === 30 && rt.grid.gapY === 30, `cg: grid geometry inferred from cells (cols=${rt.grid.cols} gapX=${rt.grid.gapX} gapY=${rt.grid.gapY})`);
 
   // --- save/load/backlog(sys) PoC: stock->defaults, emit->parse round-trip ---
   for (const kind of ['save', 'load', 'backlog']) {

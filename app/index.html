@@ -771,8 +771,53 @@ function renderInspector() {
     // grid geometry always editable
     f.append(...numField('grid top', m.grid, 'top'), ...numField('grid left', m.grid, 'left'));
     f.append(...numField('cell w', m.grid, 'w'), ...numField('cell h', m.grid, 'h'));
+    f.append(...numField('cols', m.grid, 'cols'), ...numField('gapX', m.grid, 'gapX'), ...numField('gapY', m.grid, 'gapY'));
+    host.append(renderCellList(m));
   }
   if (f.childElementCount) host.prepend(f);
+}
+
+// CG/回想 のセル一覧エディタ。各セルは grid 幾何 (cols×gapX×gapY) で自動配置されるので
+// 個別座標は持たず、内容 (graphic / replay は name も) と並び順・増減のみ編集する。
+// graphic はカンマ区切りで複数画像 = 1つの多枚CG (macro が graphic.split(',') する)。
+function renderCellList(m) {
+  const isReplay = m.kind === 'replay';
+  const box = el('div');
+  box.append(el('h2', { textContent: (isReplay ? '回想一覧' : 'CG一覧') + ` (${m.cells.length})` }));
+  box.append(el('div', { className: 'hint', textContent: isReplay
+    ? 'name は sf.replay_view のキー（必須）。graphic はサムネイル画像。'
+    : 'graphic はカンマ区切りで複数画像 = 1つの多枚CG。1枚目がサムネイル。' }));
+  const list = el('div', { className: 'fields' });
+  list.style.gridTemplateColumns = '1fr auto';
+  m.cells.forEach((c, i) => {
+    const row = el('div', { style: 'display:flex;align-items:center;gap:4px;grid-column:1 / span 2' });
+    row.append(el('span', { textContent: String(i + 1), style: 'min-width:2ch;color:var(--muted);text-align:right' }));
+    if (isReplay) {
+      if (!('name' in c)) c.name = '';
+      const nameInp = el('input', { type: 'text', value: c.name, placeholder: 'name', style: 'width:8ch' });
+      nameInp.addEventListener('input', () => { c.name = nameInp.value; renderStageOnly(); });
+      row.append(nameInp);
+    }
+    const gInp = el('input', { type: 'text', value: c.graphic, placeholder: 'a.jpg,b.jpg', style: 'flex:1' });
+    // renderStageOnly keeps the canvas/preview live; renderTray refreshes this cell's
+    // asset slot (its ref = graphic's first image). Neither touches the inspector, so
+    // the field keeps focus while typing (a full render() would blur it per keystroke).
+    gInp.addEventListener('input', () => { c.graphic = gInp.value; renderStageOnly(); renderTray(); });
+    row.append(gInp);
+    const btn = (txt, title, fn, disabled) => {
+      const b = el('button', { textContent: txt, title, disabled: !!disabled, style: 'padding:2px 6px' });
+      b.addEventListener('click', fn); return b;
+    };
+    row.append(btn('↑', '上へ', () => { [m.cells[i - 1], m.cells[i]] = [m.cells[i], m.cells[i - 1]]; render(); }, i === 0));
+    row.append(btn('↓', '下へ', () => { [m.cells[i + 1], m.cells[i]] = [m.cells[i], m.cells[i + 1]]; render(); }, i === m.cells.length - 1));
+    row.append(btn('✕', '削除', () => { m.cells.splice(i, 1); render(); }));
+    list.append(row);
+  });
+  box.append(list);
+  const add = el('button', { textContent: '＋セル追加', style: 'margin:6px 12px' });
+  add.addEventListener('click', () => { m.cells.push(isReplay ? { name: '', graphic: '' } : { graphic: '' }); render(); });
+  box.append(add);
+  return box;
 }
 
 function renderConfigPanel(host) {

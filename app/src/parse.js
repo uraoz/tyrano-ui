@@ -141,7 +141,35 @@ export function parseConfig(text) {
   }
 }
 
-// ---- cg.ks / replay.ks (frame only) ---------------------------------------
+// ---- cg.ks / replay.ks -----------------------------------------------------
+
+/**
+ * Infer the uniform grid's cols/gapX/gapY from the cells' actual x=/y= positions.
+ * Cells are emitted row-major: row r, col c sits at (left + c*(w+gapX), top + r*(h+gapY)).
+ *   - cols  = how many cells precede the first drop to a new row (y > top).
+ *   - gapY  = (first new-row cell's y) − top − h.
+ *   - gapX  = (second cell's x) − (first cell's x) − w, when both share the top row.
+ * Any dimension that can't be inferred (single cell → no gapX; single row → no cols/gapY)
+ * or comes out nonsensical (irregular hand-authored grid) falls back to the default.
+ */
+function inferGridGeometry(cellAttrs, origin, def) {
+  const pts = cellAttrs
+    .map((a) => ({ x: parseInt(a.x, 10), y: parseInt(a.y, 10) }))
+    .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+  let { gapX, gapY, cols } = def;
+  if (pts.length >= 2) {
+    const nextRow = pts.findIndex((p) => p.y > origin.top);
+    if (nextRow > 0) {
+      cols = nextRow;
+      gapY = pts[nextRow].y - origin.top - origin.h;
+    }
+    if (pts[1].y === origin.top) gapX = pts[1].x - pts[0].x - origin.w;
+  }
+  if (!Number.isFinite(gapX) || gapX < 0) gapX = def.gapX;
+  if (!Number.isFinite(gapY) || gapY < 0) gapY = def.gapY;
+  if (!Number.isFinite(cols) || cols < 1) cols = def.cols;
+  return { cols, gapX, gapY };
+}
 
 function parseMenu(text, def) {
   try {
@@ -154,14 +182,28 @@ function parseMenu(text, def) {
     // Close button: the [button] targeting *backtitle.
     const closeTag = findButtons(text).find((a) => a.target === '*backtitle');
 
-    // Grid origin = the FIRST grid cell's x=/y= (the actual rendered position), plus its
-    // width/height. The iscript's tf.top/tf.left are vestigial — never read, and stock
-    // cg.ks even has tf.top=100 while the cells render at y=130 — so do NOT parse them
-    // (parsing tf.top as the origin would shift the grid on re-emit; DESIGN §2.2/§5).
-    const cell = text.match(/\[(?:cg|replay)_image_button\b([^\]]*)\]/);
-    const cellAttrs = cell ? parseAttrs(cell[1]) : {};
-    const top = num(cellAttrs.y, def.grid.top);
-    const left = num(cellAttrs.x, def.grid.left);
+    // Grid cells: every [cg_image_button]/[replay_image_button], in source order. The
+    // grid ORIGIN + cell size come from the FIRST cell's x=/y=/width=/height= (the actual
+    // rendered position). The iscript's tf.top/tf.left are vestigial — never read, and
+    // stock cg.ks even has tf.top=100 while the cells render at y=130 — so do NOT parse
+    // them (parsing tf.top as the origin would shift the grid on re-emit; DESIGN §2.2/§5).
+    const cellAttrList = [...text.matchAll(/\[(?:cg|replay)_image_button\b([^\]]*)\]/g)]
+      .map((mm) => parseAttrs(mm[1]));
+    const cells = cellAttrList.map((a) => {
+      const cell = { graphic: a.graphic ?? '' };
+      if (a.name) cell.name = a.name;
+      return cell;
+    });
+    const first = cellAttrList[0] ?? {};
+    const top = num(first.y, def.grid.top);
+    const left = num(first.x, def.grid.left);
+    const w = num(first.width, def.grid.w);
+    const h = num(first.height, def.grid.h);
+    // Infer the uniform-grid geometry (cols/gapX/gapY) from the actual cell positions so a
+    // re-emit reproduces any project's layout, not just one whose gaps match the defaults.
+    // Fall back to the per-screen defaults when a dimension can't be inferred (e.g. a
+    // single-row grid gives no gapY, a single cell gives no gapX).
+    const geom = inferGridGeometry(cellAttrList, { left, top, w, h }, def.grid);
 
     return {
       kind: def.kind,
@@ -177,14 +219,8 @@ function parseMenu(text, def) {
         graphic: closeTag?.graphic ?? def.close.graphic,
         enterimg: closeTag?.enterimg ?? def.close.enterimg,
       },
-      grid: {
-        ...def.grid,
-        top,
-        left,
-        w: num(cellAttrs.width, def.grid.w),
-        h: num(cellAttrs.height, def.grid.h),
-      },
-      cells: def.cells,
+      grid: { ...def.grid, top, left, w, h, cols: geom.cols, gapX: geom.gapX, gapY: geom.gapY },
+      cells: cells.length ? cells : def.cells,
     };
   } catch {
     return def;
