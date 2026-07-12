@@ -8,8 +8,9 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
-import { defaultConfigModel, defaultSysScreenModel, computeConfigX } from '../app/src/models.js';
+import { defaultTitleModel, defaultCgModel, defaultReplayModel, defaultConfigModel, defaultMenuScreenModel, defaultSysScreenModel, computeConfigX } from '../app/src/models.js';
 import { emitTitle, emitConfig, emitCg, emitReplay, emitSysScreen } from '../app/src/emit.js';
 import { parseTitle, parseConfig, parseCg, parseReplay, parseSysScreen } from '../app/src/parse.js';
 
@@ -103,6 +104,21 @@ async function main() {
   ok(rep(parseCg, irrCg).some((w) => w.includes('正規化')), 'report: irregular cg grid warns of normalization');
   const nameless = emitReplay({ ...rp, cells: [{ graphic: 'a.jpg' }] });
   ok(rep(parseReplay, nameless).some((w) => w.includes('name')), 'report: replay cell without name= warns');
+
+  // --- model invariant (CLAUDE.md「Model invariants」/ todo #3): models are pure
+  // JSON — a JSON round-trip must be lossless (no functions / undefined fields /
+  // class instances / DOM refs; runtime state like the selection preview lives
+  // outside the models). Checked for every default factory AND stock-parsed model. ---
+  const jsonPure = {
+    'default title': defaultTitleModel(), 'default cg': defaultCgModel(),
+    'default replay': defaultReplayModel(), 'default config': defaultConfigModel(),
+    'default menu(sys)': defaultMenuScreenModel(),
+    'default save(sys)': defaultSysScreenModel('save'),
+    'default backlog(sys)': defaultSysScreenModel('backlog'),
+    'stock title': t0, 'stock config': c0, 'stock cg': cg, 'stock replay': rp,
+  };
+  for (const [name, m] of Object.entries(jsonPure))
+    ok(isDeepStrictEqual(JSON.parse(JSON.stringify(m)), m), `pure-json: ${name} model survives a JSON round-trip`);
 
   // --- save/load/backlog(sys) PoC: stock->defaults, emit->parse round-trip ---
   for (const kind of ['save', 'load', 'backlog']) {

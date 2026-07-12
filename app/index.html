@@ -254,6 +254,25 @@ const state = {
   cfgSel: { bgm: -1, se: -1, ch: 0, auto: 0 },
 };
 
+// ---- モデル変更の単一経路 (todo #3) ----------------------------------------
+// state.models への書き込みは必ず mutate() を通す(不変条件は CLAUDE.md
+// 「Model invariants」)。将来の Undo はこの1箇所でスナップショットを取る —
+// モデルは純JSONなので structuredClone / stringify が安価。描画は経路ごとに
+// 粒度が違う(ドラッグ/スクラブ中は renderStageOnly、単発編集は render)ので
+// 呼び出し側に残す。
+//   tag: 連続ジェスチャ(ドラッグ/スクラブ/同一フィールドへの連続タイプ)の
+//        識別子。同じ tag の連続呼び出しは将来の Undo で1エントリに合体させる
+//        (合体の打ち切り方針は Undo 実装時に決める)。単発編集は省略。
+// 対象外: state.cfgSel / selected / res / projFilter / assets はモデル外の
+// ランタイム状態。ingest() のモデル一括差し替えも通さない(リセット点 —
+// 将来の Undo はそこで履歴をクリアする)。
+let gestureSeq = 0;
+const newGesture = (kind) => `${kind}:${++gestureSeq}`;
+function mutate(fn, tag = null) {
+  fn();
+  // (将来) ここで Undo スナップショット / dirty フラグ。tag で合体判定。
+}
+
 // ---- asset resolution (mirror of Tyrano's base dirs) ----------------------
 // Replaced assets (state.assets) win over the loaded project, so drops show live
 // on the canvas — and work even before any project is opened (edit from defaults).
@@ -331,7 +350,7 @@ function startDrag(e, opts, node) {
   // the first drag (which moves the node/model without re-rendering).
   const ox = parseFloat(node.style.left) || 0;
   const oy = parseFloat(node.style.top) || 0;
-  drag = { opts, node, sx: e.clientX, sy: e.clientY, ox, oy };
+  drag = { opts, node, sx: e.clientX, sy: e.clientY, ox, oy, tag: newGesture('drag') };
   node.setPointerCapture(e.pointerId);
   node.style.cursor = 'grabbing';
 }
@@ -340,7 +359,7 @@ stage.addEventListener('pointermove', (e) => {
   const nx = Math.round(drag.ox + (e.clientX - drag.sx) / SCALE);
   const ny = Math.round(drag.oy + (e.clientY - drag.sy) / SCALE);
   drag.node.style.left = nx + 'px'; drag.node.style.top = ny + 'px';
-  drag.opts.onMove(nx, ny);
+  mutate(() => drag.opts.onMove(nx, ny), drag.tag);
   refreshPreview();
 });
 stage.addEventListener('pointerup', () => { if (drag) { drag.node.style.cursor = 'grab'; drag = null; renderInspector(); } });
@@ -470,7 +489,8 @@ function maybeSyncBtnSize(key) {
   if (!a) return;
   const img = new Image();
   img.onload = () => {
-    const label = apply(img.naturalWidth, img.naturalHeight);
+    let label;
+    mutate(() => { label = apply(img.naturalWidth, img.naturalHeight); });
     setStatus(`${label}を画像に合わせて更新: ${img.naturalWidth}×${img.naturalHeight}`);
     if (state.screen === 'config') render(); else renderInspector();
   };
@@ -804,7 +824,7 @@ function select(key, node) {
 function makeScrubbable(inp, handles, obj, prop, onChange) {
   inp.classList.add('scrub');
   inp.title = 'ドラッグで値変更（Shiftで×10）/ クリックで直接入力';
-  let startX = 0, startVal = 0, dragging = false;
+  let startX = 0, startVal = 0, dragging = false, tag = null;
   const onMove = (e) => {
     const dx = e.clientX - startX;
     if (!dragging) {
@@ -815,9 +835,8 @@ function makeScrubbable(inp, handles, obj, prop, onChange) {
     }
     e.preventDefault();                    // stop text-selection while scrubbing
     const step = e.shiftKey ? 10 : 1;
-    obj[prop] = startVal + Math.round(dx) * step;
+    mutate(() => { obj[prop] = startVal + Math.round(dx) * step; (onChange || (() => {}))(); }, tag);
     inp.value = String(obj[prop]);
-    (onChange || (() => {}))();
     renderStageOnly();                      // keep the dragged node alive (not render())
   };
   const onUp = () => {
@@ -832,6 +851,7 @@ function makeScrubbable(inp, handles, obj, prop, onChange) {
     startX = e.clientX;
     startVal = parseInt(inp.value || '0', 10) || 0;
     dragging = false;
+    tag = newGesture('scrub');             // one gesture = one future undo entry
     // NB: no preventDefault here — a plain click keeps native focus (type to edit)
     // and the up/down spinners keep working; we only intervene once a drag starts.
     window.addEventListener('mousemove', onMove);
@@ -841,7 +861,8 @@ function makeScrubbable(inp, handles, obj, prop, onChange) {
 }
 function numField(label, obj, prop, onChange) {
   const inp = el('input', { type: 'number', value: obj[prop] });
-  inp.addEventListener('input', () => { obj[prop] = parseInt(inp.value || '0', 10) || 0; (onChange || (() => {}))(); render(); });
+  const tag = newGesture('field');         // keystrokes into this instance = one gesture
+  inp.addEventListener('input', () => { mutate(() => { obj[prop] = parseInt(inp.value || '0', 10) || 0; (onChange || (() => {}))(); }, tag); render(); });
   const lab = el('label', { textContent: label, className: 'scrub' });
   makeScrubbable(inp, [lab, inp], obj, prop, onChange);
   return [lab, inp];
@@ -849,7 +870,8 @@ function numField(label, obj, prop, onChange) {
 function textField(label, obj, prop, span = false) {
   const inp = el('input', { type: 'text', value: obj[prop] });
   inp.className = span ? 'span2' : '';
-  inp.addEventListener('input', () => { obj[prop] = inp.value; render(); });
+  const tag = newGesture('field');
+  inp.addEventListener('input', () => { mutate(() => { obj[prop] = inp.value; }, tag); render(); });
   return [el('label', { textContent: label }), inp];
 }
 
@@ -871,10 +893,10 @@ function renderTitlePanel(host) {
   // route
   const kindSel = el('select');
   for (const k of ['target', 'storage', 'role']) kindSel.append(el('option', { value: k, textContent: k, selected: b.route.kind === k }));
-  kindSel.addEventListener('change', () => { b.route = { kind: kindSel.value, value: b.route.value || '', ...(kindSel.value === 'role' && b.route.storage ? { storage: b.route.storage } : {}) }; render(); });
+  kindSel.addEventListener('change', () => { mutate(() => { b.route = { kind: kindSel.value, value: b.route.value || '', ...(kindSel.value === 'role' && b.route.storage ? { storage: b.route.storage } : {}) }; }); render(); });
   f.append(el('label', { textContent: 'route' }), kindSel);
   f.append(...textField('　value', b.route, 'value', true));
-  if (b.route.kind === 'role') { if (!('storage' in b.route)) b.route.storage = ''; f.append(...textField('　storage', b.route, 'storage', true)); }
+  if (b.route.kind === 'role') { if (!('storage' in b.route)) mutate(() => { b.route.storage = ''; }); f.append(...textField('　storage', b.route, 'storage', true)); }
   host.append(el('div', { className: 'hint', textContent: 'bg: ' + m.bg }));
   host.prepend(f);
 }
@@ -912,29 +934,31 @@ function renderCellList(m) {
     const row = el('div', { style: 'display:flex;align-items:center;gap:4px;grid-column:1 / span 2' });
     row.append(el('span', { textContent: String(i + 1), style: 'min-width:2ch;color:var(--muted);text-align:right' }));
     if (isReplay) {
-      if (!('name' in c)) c.name = '';
+      if (!('name' in c)) mutate(() => { c.name = ''; });
       const nameInp = el('input', { type: 'text', value: c.name, placeholder: 'name', style: 'width:8ch' });
-      nameInp.addEventListener('input', () => { c.name = nameInp.value; renderStageOnly(); });
+      const nameTag = newGesture('field');
+      nameInp.addEventListener('input', () => { mutate(() => { c.name = nameInp.value; }, nameTag); renderStageOnly(); });
       row.append(nameInp);
     }
     const gInp = el('input', { type: 'text', value: c.graphic, placeholder: 'a.jpg,b.jpg', style: 'flex:1' });
+    const gTag = newGesture('field');
     // renderStageOnly keeps the canvas/preview live; renderTray refreshes this cell's
     // asset slot (its ref = graphic's first image). Neither touches the inspector, so
     // the field keeps focus while typing (a full render() would blur it per keystroke).
-    gInp.addEventListener('input', () => { c.graphic = gInp.value; renderStageOnly(); renderTray(); });
+    gInp.addEventListener('input', () => { mutate(() => { c.graphic = gInp.value; }, gTag); renderStageOnly(); renderTray(); });
     row.append(gInp);
     const btn = (txt, title, fn, disabled) => {
       const b = el('button', { textContent: txt, title, disabled: !!disabled, style: 'padding:2px 6px' });
       b.addEventListener('click', fn); return b;
     };
-    row.append(btn('↑', '上へ', () => { [m.cells[i - 1], m.cells[i]] = [m.cells[i], m.cells[i - 1]]; render(); }, i === 0));
-    row.append(btn('↓', '下へ', () => { [m.cells[i + 1], m.cells[i]] = [m.cells[i], m.cells[i + 1]]; render(); }, i === m.cells.length - 1));
-    row.append(btn('✕', '削除', () => { m.cells.splice(i, 1); render(); }));
+    row.append(btn('↑', '上へ', () => { mutate(() => { [m.cells[i - 1], m.cells[i]] = [m.cells[i], m.cells[i - 1]]; }); render(); }, i === 0));
+    row.append(btn('↓', '下へ', () => { mutate(() => { [m.cells[i + 1], m.cells[i]] = [m.cells[i], m.cells[i + 1]]; }); render(); }, i === m.cells.length - 1));
+    row.append(btn('✕', '削除', () => { mutate(() => { m.cells.splice(i, 1); }); render(); }));
     list.append(row);
   });
   box.append(list);
   const add = el('button', { textContent: '＋セル追加', style: 'margin:6px 12px' });
-  add.addEventListener('click', () => { m.cells.push(isReplay ? { name: '', graphic: '' } : { graphic: '' }); render(); });
+  add.addEventListener('click', () => { mutate(() => { m.cells.push(isReplay ? { name: '', graphic: '' } : { graphic: '' }); }); render(); });
   box.append(add);
   return box;
 }
@@ -946,7 +970,8 @@ function renderConfigPanel(host) {
   const add = (label, obj, prop) => {
     const lab = el('label', { textContent: label, className: 'scrub' });
     const inp = el('input', { type: 'number', value: obj[prop], className: 'span2' });
-    inp.addEventListener('input', () => { obj[prop] = parseInt(inp.value || '0', 10) || 0; renderStageOnly(); });
+    const tag = newGesture('field');
+    inp.addEventListener('input', () => { mutate(() => { obj[prop] = parseInt(inp.value || '0', 10) || 0; }, tag); renderStageOnly(); });
     makeScrubbable(inp, [lab, inp], obj, prop, null);
     f.append(lab, inp);
   };
@@ -960,7 +985,8 @@ function renderConfigPanel(host) {
   add('サンプル文字X', m.textSample, 'x'); add('サンプル文字Y', m.textSample, 'y');
   f.append(el('label', { textContent: 'imgPath' }));
   const ip = el('input', { type: 'text', value: m.imgPath, className: 'span2' });
-  ip.addEventListener('input', () => { m.imgPath = ip.value; renderStageOnly(); });
+  const ipTag = newGesture('field');
+  ip.addEventListener('input', () => { mutate(() => { m.imgPath = ip.value; }, ipTag); renderStageOnly(); });
   f.append(ip);
   host.append(f);
   // Preview-only ON/OFF selection per column: slide to highlight one button with
@@ -993,7 +1019,8 @@ function renderMenuPanel(host) {
   const add = (label, obj, prop) => {
     const lab = el('label', { textContent: label, className: 'scrub' });
     const inp = el('input', { type: 'number', value: obj[prop] });
-    inp.addEventListener('input', () => { obj[prop] = parseInt(inp.value || '0', 10) || 0; renderStageOnly(); });
+    const tag = newGesture('field');
+    inp.addEventListener('input', () => { mutate(() => { obj[prop] = parseInt(inp.value || '0', 10) || 0; }, tag); renderStageOnly(); });
     makeScrubbable(inp, [lab, inp], obj, prop, null);
     f.append(lab, inp);
   };
@@ -1017,7 +1044,8 @@ function renderSysPanel(host) {
   const add = (label, obj, prop) => {
     const lab = el('label', { textContent: label, className: 'scrub' });
     const inp = el('input', { type: 'number', value: obj[prop] });
-    inp.addEventListener('input', () => { obj[prop] = parseInt(inp.value || '0', 10) || 0; renderStageOnly(); });
+    const tag = newGesture('field');
+    inp.addEventListener('input', () => { mutate(() => { obj[prop] = parseInt(inp.value || '0', 10) || 0; }, tag); renderStageOnly(); });
     makeScrubbable(inp, [lab, inp], obj, prop, null);
     f.append(lab, inp);
   };
@@ -1273,6 +1301,8 @@ function renderWarnings() {
 function ingest(proj) {
   state.proj = proj;
   state.reports = {};
+  // モデルの一括差し替え — mutate() を通さない唯一のモデル書き込み。プロジェクトを
+  // 開く=編集履歴のリセット点で、将来の Undo はここで履歴をクリアする。
   for (const [kind, sc] of Object.entries(SCREENS)) {
     const text = proj.text(sc.path);
     if (!text) continue;
