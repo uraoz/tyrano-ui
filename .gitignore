@@ -3,3 +3,4 @@
 node_modules/
 tools/verify/verify-*.png
 CLAUDE.md
+.playwright-mcp/
