@@ -62,6 +62,28 @@
   .addAsset { padding:4px 12px 12px; display:flex; gap:6px; }
   .addAsset input { flex:1; min-width:0; background:#1b1c24; color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:3px 6px; }
   .addAsset button { flex:0 0 auto; }
+  /* 読込時の警告（parse が読めず書き戻しで正規化・消失する内容） */
+  #warnSec h2 { color:#ffb454; }
+  #warnList { padding:0 12px 10px; }
+  .warnItem { color:#ffb454; font-size:12px; padding:2px 0; }
+  .warnItem b { color:#ffcf8a; font-weight:600; }
+  .tab.warn::after { content:' ⚠'; color:#ffb454; }
+  .tab.active.warn::after { color:#7a4a00; }
+  /* 書き戻し前の差分モーダル */
+  #diffOverlay { position:fixed; inset:0; background:rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; z-index:50; }
+  #diffOverlay[hidden] { display:none; }
+  #diffPanel { width:min(920px,94vw); height:min(80vh,760px); background:var(--panel); border:1px solid var(--line); border-radius:8px; display:flex; flex-direction:column; }
+  #diffHead { display:flex; align-items:center; gap:10px; padding:10px 14px; border-bottom:1px solid var(--line); }
+  #diffHead .hint { padding:0; }
+  #diffBody { flex:1; overflow:auto; padding:6px 14px 14px; font:11px/1.5 "Cascadia Code", ui-monospace, monospace; }
+  .dfile { margin:10px 0 4px; font-weight:600; color:var(--accent); font-family:"Segoe UI", system-ui, sans-serif; }
+  .dfile .dstat { color:var(--muted); font-weight:400; margin-left:8px; }
+  .dpre { margin:0; white-space:pre-wrap; word-break:break-all; }
+  .dl { display:block; padding:0 6px; border-radius:2px; }
+  .dl.add { background:rgba(80,200,120,.14); color:#a5e0b6; }
+  .dl.del { background:rgba(230,90,90,.14); color:#f0a3a3; }
+  .dl.hunk { color:var(--muted); }
+  .dnote { color:var(--muted); font-family:"Segoe UI", system-ui, sans-serif; }
 </style>
 </head>
 <body>
@@ -72,6 +94,7 @@
     <button id="btnOpenFolder" title="Firefox/Safari 向けフォルダ読み込み">フォルダ読込</button>
     <input id="folderInput" type="file" webkitdirectory directory hidden />
     <button id="btnZip" disabled>ZIP書き出し</button>
+    <button id="btnDiff" disabled title="開いた時点のファイルと再生成結果の差分を表示">差分確認</button>
     <button id="btnWrite" disabled>直接書き戻し</button>
     <div class="resctl" title="ゲーム画面の解像度（data/system/Config.tjs の scWidth / scHeight）">
       <label>解像度</label>
@@ -80,20 +103,15 @@
       <input id="resH" type="number" min="1" step="1" value="720" />
     </div>
     <span id="status">プロジェクト未読込 — デフォルトのひな形を編集できます</span>
-    <div class="tabs" id="tabs">
-      <div class="tab active" data-screen="title">title</div>
-      <div class="tab" data-screen="cg">cg</div>
-      <div class="tab" data-screen="replay">replay</div>
-      <div class="tab" data-screen="config">config</div>
-      <div class="tab" data-screen="menu">menu(sys)</div>
-      <div class="tab" data-screen="save">save(sys)</div>
-      <div class="tab" data-screen="load">load(sys)</div>
-      <div class="tab" data-screen="backlog">backlog(sys)</div>
-    </div>
+    <div class="tabs" id="tabs"><!-- 画面レジストリ (SCREENS) から生成 --></div>
   </header>
   <main>
     <div id="stageWrap"><div id="stageBox"><div id="stage"></div></div></div>
     <aside>
+      <div class="sec" id="warnSec" hidden>
+        <h2>読込時の警告 — 書き戻しで正規化・消失する内容</h2>
+        <div id="warnList"></div>
+      </div>
       <div class="sec" id="inspector"></div>
       <div class="sec" id="traySec">
         <h2>アセット差し替え (<span id="trayName">title</span>)</h2>
@@ -120,6 +138,19 @@
   </main>
 </div>
 
+<div id="diffOverlay" hidden>
+  <div id="diffPanel">
+    <div id="diffHead">
+      <b id="diffTitle">差分確認</b>
+      <span class="hint">開いた時点のファイル → 再生成結果（− が消える行）</span>
+      <span style="flex:1"></span>
+      <button id="diffConfirm" hidden>この内容で書き戻す</button>
+      <button id="diffClose">閉じる</button>
+    </div>
+    <div id="diffBody"></div>
+  </div>
+</div>
+
 <script type="module">
 import { defaultTitleModel, defaultCgModel, defaultReplayModel, defaultConfigModel, defaultMenuScreenModel, defaultSaveScreenModel, defaultLoadScreenModel, defaultBacklogScreenModel, computeConfigX } from './src/models.js';
 import { emitTitle, emitCg, emitReplay, emitConfig, emitMenuScreen, emitSysScreen } from './src/emit.js';
@@ -134,15 +165,86 @@ let SCALE = 0.62;       // recomputed by applyRes() from state.res
 const $ = (s) => document.querySelector(s);
 const el = (tag, props = {}, kids = []) => { const e = Object.assign(document.createElement(tag), props); for (const k of kids) e.append(k); return e; };
 
+// ---- 画面レジストリ ---------------------------------------------------------
+// 画面種別ごとの知識をここに1エントリで宣言する(todo #2)。画面を足す=ここへの
+// 登録だけで、タブ / モデル初期化 / ingest(parse) / emit / export / ステージ描画 /
+// パネル / アセットスロット / テンプレート読込のすべてが繋がる。
+//   tab          タブ表示名
+//   path         プロジェクト内のソース兼出力パス(ingest が読み、export が書く)
+//   defaultModel モデルファクトリ(models.js)
+//   parse        (text, report?) => model — report は読込警告のサイドチャネル(§5)
+//   emit         (model, template?) => text
+//   templateUrl  固定テンプレートの fetch 先。boot が .template に読み込む。
+//                未読込なら emitScreen(kind) は null(プレビューは注記表示)
+//   optional     true = テンプレート未読込のとき export から黙って除外(sys 画面 PoC)。
+//                無指定はエクスポート必須 — 未読込なら exportFiles が throw
+//   renderStage  キャンバス描画(参照先は関数宣言なので後方定義でよい)
+//   renderPanel  インスペクター/パラメトリックパネル描画 (host) => void
+//   assetSlots   (model) => [{label, ref, baseDir}] — key の解決は呼び出し側
+//   addDir       「アセット追加」の既定配置先ディレクトリ
+const SCREENS = {
+  title: {
+    tab: 'title', path: 'data/scenario/title.ks',
+    defaultModel: defaultTitleModel, parse: parseTitle, emit: emitTitle,
+    renderStage: renderTitle, renderPanel: renderTitlePanel,
+    assetSlots: titleSlots, addDir: 'data/image/title',
+  },
+  cg: {
+    tab: 'cg', path: 'data/scenario/cg.ks',
+    defaultModel: defaultCgModel, parse: parseCg, emit: emitCg,
+    renderStage: renderMenu, renderPanel: renderGridPanel,
+    assetSlots: gridSlots, addDir: 'data/bgimage',
+  },
+  replay: {
+    tab: 'replay', path: 'data/scenario/replay.ks',
+    defaultModel: defaultReplayModel, parse: parseReplay, emit: emitReplay,
+    renderStage: renderMenu, renderPanel: renderGridPanel,
+    assetSlots: gridSlots, addDir: 'data/bgimage',
+  },
+  config: {
+    tab: 'config', path: 'data/scenario/config.ks',
+    defaultModel: defaultConfigModel, parse: parseConfig, emit: emitConfig,
+    templateUrl: './src/templates/config.template.ks',
+    renderStage: renderConfig, renderPanel: renderConfigPanel,
+    assetSlots: configSlots, addDir: 'data/image/config',
+  },
+  menu: {
+    tab: 'menu(sys)', path: 'tyrano/html/menu.html',
+    defaultModel: defaultMenuScreenModel, parse: parseMenuScreen, emit: emitMenuScreen,
+    templateUrl: './src/templates/menu.template.html', optional: true,
+    renderStage: renderMenuScreen, renderPanel: renderMenuPanel,
+    assetSlots: menuSlots, addDir: 'tyrano/images/system',
+  },
+  save: {
+    tab: 'save(sys)', path: 'tyrano/html/save.html',
+    defaultModel: defaultSaveScreenModel, parse: (t) => parseSysScreen(t, 'save'), emit: emitSysScreen,
+    templateUrl: './src/templates/save.template.html', optional: true,
+    renderStage: renderSysScreen, renderPanel: renderSysPanel,
+    assetSlots: sysSlots, addDir: 'tyrano/images/system',
+  },
+  load: {
+    tab: 'load(sys)', path: 'tyrano/html/load.html',
+    defaultModel: defaultLoadScreenModel, parse: (t) => parseSysScreen(t, 'load'), emit: emitSysScreen,
+    templateUrl: './src/templates/load.template.html', optional: true,
+    renderStage: renderSysScreen, renderPanel: renderSysPanel,
+    assetSlots: sysSlots, addDir: 'tyrano/images/system',
+  },
+  backlog: {
+    tab: 'backlog(sys)', path: 'tyrano/html/backlog.html',
+    defaultModel: defaultBacklogScreenModel, parse: (t) => parseSysScreen(t, 'backlog'), emit: emitSysScreen,
+    templateUrl: './src/templates/backlog.template.html', optional: true,
+    renderStage: renderSysScreen, renderPanel: renderSysPanel,
+    assetSlots: sysSlots, addDir: 'tyrano/images/system',
+  },
+};
+
 const state = {
   screen: 'title',
   proj: null,
-  template: null,
-  menuTemplate: null, // tyrano/html/menu.html verbatim template (PoC system screen)
-  sysTemplates: { save: null, load: null, backlog: null }, // tyrano/html/{save,load,backlog}.html templates
-  models: { title: defaultTitleModel(), cg: defaultCgModel(), replay: defaultReplayModel(), config: defaultConfigModel(), menu: defaultMenuScreenModel(), save: defaultSaveScreenModel(), load: defaultLoadScreenModel(), backlog: defaultBacklogScreenModel() },
+  models: Object.fromEntries(Object.entries(SCREENS).map(([k, sc]) => [k, sc.defaultModel()])),
   selected: null, // { kind, ref } describing the selected sprite
   assets: new Map(), // rootRelPath -> { url, blob } user-replaced image, overrides project art
+  reports: {}, // screen -> string[] parse warnings（読めずデフォルト化/書き戻しで正規化される内容）
   projFilter: '', // path substring filter for the project-image browser
   res: { w: 1280, h: 720 }, // logical game resolution (Config.tjs scWidth/scHeight)
   // Preview-only selected index per config column: which button shows the ON
@@ -246,7 +348,7 @@ stage.addEventListener('pointerup', () => { if (drag) { drag.node.style.cursor =
 // ---- per-screen render ----------------------------------------------------
 function render() {
   stage.innerHTML = '';
-  ({ title: renderTitle, cg: renderMenu, replay: renderMenu, config: renderConfig, menu: renderMenuScreen, save: renderSysScreen, load: renderSysScreen, backlog: renderSysScreen }[state.screen])();
+  SCREENS[state.screen].renderStage();
   renderInspector();
   renderTray();
   renderCustomTray();
@@ -258,7 +360,7 @@ function render() {
 // focus mid-edit (a digit per keystroke would blur the box).
 function renderStageOnly() {
   stage.innerHTML = '';
-  ({ title: renderTitle, cg: renderMenu, replay: renderMenu, config: renderConfig, menu: renderMenuScreen, save: renderSysScreen, load: renderSysScreen, backlog: renderSysScreen }[state.screen])();
+  SCREENS[state.screen].renderStage();
   refreshPreview();
 }
 
@@ -268,45 +370,61 @@ function renderStageOnly() {
 // filename (DESIGN §3.4: replace content, not name).
 function assetSlots() {
   const m = state.models[state.screen];
+  return SCREENS[state.screen].assetSlots(m).map((s) => ({ ...s, key: resolvePath(s.baseDir, s.ref) }));
+}
+
+function titleSlots(m) {
+  const slots = [{ label: '背景 (bg)', ref: m.bg, baseDir: titleBgBase }];
+  m.buttons.forEach((b, i) => {
+    slots.push({ label: `btn${i + 1} graphic`, ref: b.graphic, baseDir: imageBase });
+    if (b.enterimg) slots.push({ label: `btn${i + 1} enterimg`, ref: b.enterimg, baseDir: imageBase });
+  });
+  return slots;
+}
+
+// Fixed §3.4 asset set — all under data/image/config/ via imgPath.
+function configSlots(m) {
+  const names = ['c_btn.gif', 'c_set.png', 'bg_config.png', 'c_btn_back.png', 'c_btn_back2.png',
+    'set1.png', 'set2.png', 'c_skipoff.png', 'c_skipon.png', 'label_cg.png',
+    'menu_button_close.png', 'menu_button_close2.png'];
+  return names.map((n) => ({ label: n, ref: m.imgPath + n, baseDir: scenarioBase }));
+}
+
+// cg / replay
+function gridSlots(m) {
   const slots = [];
-  if (state.screen === 'title') {
-    slots.push({ label: '背景 (bg)', ref: m.bg, baseDir: titleBgBase });
-    m.buttons.forEach((b, i) => {
-      slots.push({ label: `btn${i + 1} graphic`, ref: b.graphic, baseDir: imageBase });
-      if (b.enterimg) slots.push({ label: `btn${i + 1} enterimg`, ref: b.enterimg, baseDir: imageBase });
-    });
-  } else if (state.screen === 'config') {
-    // Fixed §3.4 asset set — all under data/image/config/ via imgPath.
-    const names = ['c_btn.gif', 'c_set.png', 'bg_config.png', 'c_btn_back.png', 'c_btn_back2.png',
-      'set1.png', 'set2.png', 'c_skipoff.png', 'c_skipon.png', 'label_cg.png',
-      'menu_button_close.png', 'menu_button_close2.png'];
-    for (const n of names) slots.push({ label: n, ref: m.imgPath + n, baseDir: scenarioBase });
-  } else if (state.screen === 'menu') {
-    // System-screen images under tyrano/images/system/ (byte-swap only). The
-    // hover script derives the `2.png` variant by string, so list both.
-    const withHover = (img) => { slots.push({ label: img, ref: img, baseDir: SYS_BASE }); slots.push({ label: img.replace('.png', '2.png'), ref: img.replace('.png', '2.png'), baseDir: SYS_BASE }); };
-    slots.push({ label: '背景 (bg_base)', ref: m.bg, baseDir: SYS_BASE });
-    slots.push({ label: 'ラベル (label_menu)', ref: m.label.img, baseDir: SYS_BASE });
-    withHover(m.close.img);
-    for (const b of m.buttons) withHover(b.img);
-  } else if (state.screen === 'save' || state.screen === 'load' || state.screen === 'backlog') {
-    // System-screen images under tyrano/images/system/ (byte-swap only). Only the
-    // close button is inside `.menu_item`, so only it gets a `2.png` hover variant;
-    // the scroll arrows are `.button_smart` (no hover swap).
-    slots.push({ label: `背景 (${m.bg})`, ref: m.bg, baseDir: SYS_BASE });
-    slots.push({ label: `ラベル (${m.label.img})`, ref: m.label.img, baseDir: SYS_BASE });
-    slots.push({ label: m.close.img, ref: m.close.img, baseDir: SYS_BASE });
-    slots.push({ label: m.close.img.replace('.png', '2.png'), ref: m.close.img.replace('.png', '2.png'), baseDir: SYS_BASE });
-    slots.push({ label: m.arrowUp.img, ref: m.arrowUp.img, baseDir: SYS_BASE });
-    slots.push({ label: m.arrowDown.img, ref: m.arrowDown.img, baseDir: SYS_BASE });
-  } else { // cg / replay
-    slots.push({ label: '背景 (bg)', ref: m.bg, baseDir: scenarioBase });
-    slots.push({ label: 'ラベル画像', ref: m.label.img, baseDir: imageBase });
-    slots.push({ label: 'close graphic', ref: m.close.graphic, baseDir: imageBase });
-    if (m.close.enterimg) slots.push({ label: 'close enterimg', ref: m.close.enterimg, baseDir: imageBase });
-    m.cells.forEach((c, i) => slots.push({ label: `cell${i + 1}`, ref: c.graphic.split(',')[0], baseDir: 'data/bgimage' }));
-  }
-  return slots.map((s) => ({ ...s, key: resolvePath(s.baseDir, s.ref) }));
+  slots.push({ label: '背景 (bg)', ref: m.bg, baseDir: scenarioBase });
+  slots.push({ label: 'ラベル画像', ref: m.label.img, baseDir: imageBase });
+  slots.push({ label: 'close graphic', ref: m.close.graphic, baseDir: imageBase });
+  if (m.close.enterimg) slots.push({ label: 'close enterimg', ref: m.close.enterimg, baseDir: imageBase });
+  m.cells.forEach((c, i) => slots.push({ label: `cell${i + 1}`, ref: c.graphic.split(',')[0], baseDir: 'data/bgimage' }));
+  return slots;
+}
+
+// System-screen images under tyrano/images/system/ (byte-swap only). The
+// hover script derives the `2.png` variant by string, so list both.
+function menuSlots(m) {
+  const slots = [];
+  const withHover = (img) => { slots.push({ label: img, ref: img, baseDir: SYS_BASE }); slots.push({ label: img.replace('.png', '2.png'), ref: img.replace('.png', '2.png'), baseDir: SYS_BASE }); };
+  slots.push({ label: '背景 (bg_base)', ref: m.bg, baseDir: SYS_BASE });
+  slots.push({ label: 'ラベル (label_menu)', ref: m.label.img, baseDir: SYS_BASE });
+  withHover(m.close.img);
+  for (const b of m.buttons) withHover(b.img);
+  return slots;
+}
+
+// save/load/backlog: system-screen images under tyrano/images/system/ (byte-swap
+// only). Only the close button is inside `.menu_item`, so only it gets a `2.png`
+// hover variant; the scroll arrows are `.button_smart` (no hover swap).
+function sysSlots(m) {
+  return [
+    { label: `背景 (${m.bg})`, ref: m.bg, baseDir: SYS_BASE },
+    { label: `ラベル (${m.label.img})`, ref: m.label.img, baseDir: SYS_BASE },
+    { label: m.close.img, ref: m.close.img, baseDir: SYS_BASE },
+    { label: m.close.img.replace('.png', '2.png'), ref: m.close.img.replace('.png', '2.png'), baseDir: SYS_BASE },
+    { label: m.arrowUp.img, ref: m.arrowUp.img, baseDir: SYS_BASE },
+    { label: m.arrowDown.img, ref: m.arrowDown.img, baseDir: SYS_BASE },
+  ];
 }
 
 const assetInput = el('input', { type: 'file', accept: 'image/*', hidden: true });
@@ -366,9 +484,7 @@ function revertAsset(key) {
 // ---- add arbitrary new assets (beyond the fixed slots) --------------------
 // Stored in state.assets keyed by their root-relative destination path, marked
 // custom:true so they list separately and export/write-back alongside slots.
-function defaultAddDir() {
-  return { title: 'data/image/title', config: 'data/image/config', cg: 'data/bgimage', replay: 'data/bgimage', menu: 'tyrano/images/system', save: 'tyrano/images/system', load: 'tyrano/images/system', backlog: 'tyrano/images/system' }[state.screen];
-}
+function defaultAddDir() { return SCREENS[state.screen].addDir; }
 const addInput = el('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
 document.body.append(addInput);
 addInput.addEventListener('change', () => {
@@ -739,42 +855,45 @@ function textField(label, obj, prop, span = false) {
 
 function renderInspector() {
   const host = $('#inspector'); host.innerHTML = '';
-  if (state.screen === 'config') return renderConfigPanel(host);
-  if (state.screen === 'menu') return renderMenuPanel(host);
-  if (state.screen === 'save' || state.screen === 'load' || state.screen === 'backlog') return renderSysPanel(host);
+  SCREENS[state.screen].renderPanel(host);
+}
 
+function renderTitlePanel(host) {
+  host.append(el('h2', { textContent: 'インスペクター' }));
+  const sel = state.selected;
+  const m = state.models.title;
+  if (!sel || sel.kind !== 'title-btn') { host.append(el('div', { className: 'hint', textContent: 'ボタンを選択して編集。ドラッグで移動。keyfocusは縦位置順に自動採番。' })); return; }
+  const f = el('div', { className: 'fields' });
+  const b = m.buttons[sel.ref];
+  f.append(...numField('x', b, 'x'), ...numField('y', b, 'y'));
+  f.append(...textField('graphic', b, 'graphic', true));
+  f.append(...textField('enterimg', b, 'enterimg', true));
+  // route
+  const kindSel = el('select');
+  for (const k of ['target', 'storage', 'role']) kindSel.append(el('option', { value: k, textContent: k, selected: b.route.kind === k }));
+  kindSel.addEventListener('change', () => { b.route = { kind: kindSel.value, value: b.route.value || '', ...(kindSel.value === 'role' && b.route.storage ? { storage: b.route.storage } : {}) }; render(); });
+  f.append(el('label', { textContent: 'route' }), kindSel);
+  f.append(...textField('　value', b.route, 'value', true));
+  if (b.route.kind === 'role') { if (!('storage' in b.route)) b.route.storage = ''; f.append(...textField('　storage', b.route, 'storage', true)); }
+  host.append(el('div', { className: 'hint', textContent: 'bg: ' + m.bg }));
+  host.prepend(f);
+}
+
+// cg / replay
+function renderGridPanel(host) {
   host.append(el('h2', { textContent: 'インスペクター' }));
   const f = el('div', { className: 'fields' });
   const sel = state.selected;
   const m = state.models[state.screen];
-
-  if (state.screen === 'title') {
-    if (!sel || sel.kind !== 'title-btn') { host.append(el('div', { className: 'hint', textContent: 'ボタンを選択して編集。ドラッグで移動。keyfocusは縦位置順に自動採番。' })); return; }
-    const b = m.buttons[sel.ref];
-    f.append(...numField('x', b, 'x'), ...numField('y', b, 'y'));
-    f.append(...textField('graphic', b, 'graphic', true));
-    f.append(...textField('enterimg', b, 'enterimg', true));
-    // route
-    const kindSel = el('select');
-    for (const k of ['target', 'storage', 'role']) kindSel.append(el('option', { value: k, textContent: k, selected: b.route.kind === k }));
-    kindSel.addEventListener('change', () => { b.route = { kind: kindSel.value, value: b.route.value || '', ...(kindSel.value === 'role' && b.route.storage ? { storage: b.route.storage } : {}) }; render(); });
-    f.append(el('label', { textContent: 'route' }), kindSel);
-    f.append(...textField('　value', b.route, 'value', true));
-    if (b.route.kind === 'role') { if (!('storage' in b.route)) b.route.storage = ''; f.append(...textField('　storage', b.route, 'storage', true)); }
-    host.append(f);
-    host.append(el('div', { className: 'hint', textContent: 'bg: ' + m.bg }));
-  } else { // cg / replay
-    const line = (obj, key, prop) => f.append(...numField(prop, obj, prop));
-    if (sel && sel.kind === 'menu-close') { host.append(el('h2', { textContent: 'Close ボタン' })); f.append(...numField('x', m.close, 'x'), ...numField('y', m.close, 'y')); f.append(...textField('graphic', m.close, 'graphic', true)); f.append(...textField('enterimg', m.close, 'enterimg', true)); }
-    else if (sel && sel.kind === 'menu-label') { host.append(el('h2', { textContent: 'ラベル画像' })); f.append(...numField('x', m.label, 'x'), ...numField('y', m.label, 'y')); f.append(...textField('img', m.label, 'img', true)); }
-    else { host.append(el('div', { className: 'hint', textContent: 'ラベル画像 / Close ボタンを選択して編集。グリッドの寸法は下で調整。' })); }
-    // grid geometry always editable
-    f.append(...numField('grid top', m.grid, 'top'), ...numField('grid left', m.grid, 'left'));
-    f.append(...numField('cell w', m.grid, 'w'), ...numField('cell h', m.grid, 'h'));
-    f.append(...numField('cols', m.grid, 'cols'), ...numField('gapX', m.grid, 'gapX'), ...numField('gapY', m.grid, 'gapY'));
-    host.append(renderCellList(m));
-  }
-  if (f.childElementCount) host.prepend(f);
+  if (sel && sel.kind === 'menu-close') { host.append(el('h2', { textContent: 'Close ボタン' })); f.append(...numField('x', m.close, 'x'), ...numField('y', m.close, 'y')); f.append(...textField('graphic', m.close, 'graphic', true)); f.append(...textField('enterimg', m.close, 'enterimg', true)); }
+  else if (sel && sel.kind === 'menu-label') { host.append(el('h2', { textContent: 'ラベル画像' })); f.append(...numField('x', m.label, 'x'), ...numField('y', m.label, 'y')); f.append(...textField('img', m.label, 'img', true)); }
+  else { host.append(el('div', { className: 'hint', textContent: 'ラベル画像 / Close ボタンを選択して編集。グリッドの寸法は下で調整。' })); }
+  // grid geometry always editable
+  f.append(...numField('grid top', m.grid, 'top'), ...numField('grid left', m.grid, 'left'));
+  f.append(...numField('cell w', m.grid, 'w'), ...numField('cell h', m.grid, 'h'));
+  f.append(...numField('cols', m.grid, 'cols'), ...numField('gapX', m.grid, 'gapX'), ...numField('gapY', m.grid, 'gapY'));
+  host.append(renderCellList(m));
+  host.prepend(f);
 }
 
 // CG/回想 のセル一覧エディタ。各セルは grid 幾何 (cols×gapX×gapY) で自動配置されるので
@@ -917,31 +1036,19 @@ function renderSysPanel(host) {
 }
 
 // ---- preview + export -----------------------------------------------------
-function emitCurrent() {
-  const m = state.models;
-  switch (state.screen) {
-    case 'title': return emitTitle(m.title);
-    case 'cg': return emitCg(m.cg);
-    case 'replay': return emitReplay(m.replay);
-    case 'config': return emitConfig(m.config, state.template || '');
-    case 'menu': return state.menuTemplate ? emitMenuScreen(m.menu, state.menuTemplate) : '// menu テンプレート未読込（http で配信してください）';
-    case 'save': case 'load': case 'backlog':
-      return state.sysTemplates[state.screen] ? emitSysScreen(m[state.screen], state.sysTemplates[state.screen]) : `// ${state.screen} テンプレート未読込（http で配信してください）`;
-  }
+// 1画面分のテキストを生成。固定テンプレートを要する画面 (templateUrl) で
+// テンプレート未読込なら null — optional 画面は export から除外、必須画面は
+// exportFiles が throw、プレビューは注記を表示する。
+function emitScreen(kind) {
+  const sc = SCREENS[kind];
+  if (sc.templateUrl && sc.template == null) return null;
+  return sc.emit(state.models[kind], sc.template);
 }
-const SYS_SCREENS = ['menu', 'save', 'load', 'backlog'];
 function refreshPreview() {
-  $('#previewName').textContent = SYS_SCREENS.includes(state.screen) ? `tyrano/html/${state.screen}.html` : state.screen + '.ks';
-  try { $('#preview').textContent = emitCurrent(); }
+  const sc = SCREENS[state.screen];
+  $('#previewName').textContent = sc.path;
+  try { $('#preview').textContent = emitScreen(state.screen) ?? `// ${state.screen} テンプレート未読込（http で配信してください）`; }
   catch (e) { $('#preview').textContent = '// emit error: ' + e.message; }
-}
-function emitAll() {
-  return {
-    'title.ks': emitTitle(state.models.title),
-    'cg.ks': emitCg(state.models.cg),
-    'replay.ks': emitReplay(state.models.replay),
-    'config.ks': emitConfig(state.models.config, state.template),
-  };
 }
 
 // Collect { rootRelPath: bytes } for every user-replaced AND newly-added image asset.
@@ -958,15 +1065,123 @@ async function assetFiles() {
 // so the user edits Config.tjs themselves.
 async function exportFiles() {
   const files = {};
-  for (const [n, t] of Object.entries(emitAll())) files[`data/scenario/${n}`] = t;
-  // PoC system screens: {menu,save,load,backlog}.html go to the engine's
-  // tyrano/html/, not scenario. Emit only those whose template loaded.
-  if (state.menuTemplate) files['tyrano/html/menu.html'] = emitMenuScreen(state.models.menu, state.menuTemplate);
-  for (const k of ['save', 'load', 'backlog']) {
-    if (state.sysTemplates[k]) files[`tyrano/html/${k}.html`] = emitSysScreen(state.models[k], state.sysTemplates[k]);
+  for (const [kind, sc] of Object.entries(SCREENS)) {
+    const text = emitScreen(kind);
+    if (text == null) {
+      // PoC sys 画面 (optional) はテンプレート未読込なら黙って除外。
+      // .ks 4画面は必須 — config テンプレート未読込の export はエラー。
+      if (sc.optional) continue;
+      throw new Error(`${kind} テンプレート未読込（http で配信してください）`);
+    }
+    files[sc.path] = text;
   }
   Object.assign(files, await assetFiles());
   return files;
+}
+
+// ---- 書き戻し前 diff（開いた時点の原文 vs 再生成テキスト）------------------
+// full-regen 方式では「parse が理解できなかった内容」は再生成に含まれず黙って
+// 消える。行単位の diff で消える行 (−) を書き戻し前に必ず見せるのが最終安全網。
+// 行単位 LCS。前後の共通行を先に刈るので、通常ケース（局所的な差分）は小さな
+// DP で済む。中央部が巨大（>4M セル）なら全置換表示に落とす。
+function lineDiffOps(aText, bText) {
+  const a = aText.split('\n'), b = bText.split('\n');
+  let pre = 0;
+  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
+  let ea = a.length, eb = b.length;
+  while (ea > pre && eb > pre && a[ea - 1] === b[eb - 1]) { ea--; eb--; }
+  const ca = a.slice(pre, ea), cb = b.slice(pre, eb);
+  const n = ca.length, m = cb.length;
+  let mid;
+  if (n && m && n * m <= 4e6) {
+    const W = m + 1;
+    const dp = new Uint32Array((n + 1) * W);
+    for (let i = n - 1; i >= 0; i--)
+      for (let j = m - 1; j >= 0; j--)
+        dp[i * W + j] = ca[i] === cb[j] ? dp[(i + 1) * W + j + 1] + 1 : Math.max(dp[(i + 1) * W + j], dp[i * W + j + 1]);
+    mid = [];
+    let i = 0, j = 0;
+    while (i < n && j < m) {
+      if (ca[i] === cb[j]) { mid.push([' ', ca[i]]); i++; j++; }
+      else if (dp[(i + 1) * W + j] >= dp[i * W + j + 1]) mid.push(['-', ca[i++]]);
+      else mid.push(['+', cb[j++]]);
+    }
+    while (i < n) mid.push(['-', ca[i++]]);
+    while (j < m) mid.push(['+', cb[j++]]);
+  } else {
+    mid = [...ca.map((l) => ['-', l]), ...cb.map((l) => ['+', l])];
+  }
+  return [
+    ...a.slice(0, pre).map((l) => [' ', l]),
+    ...mid,
+    ...a.slice(ea).map((l) => [' ', l]),
+  ];
+}
+
+// 1ファイル分の diff を DOM にして返す。変更行の前後 2 行だけ文脈表示、
+// 連続する未変更部は ⋯ で畳む。改行コードは比較前に LF へ正規化（emit は LF）。
+function diffNode(origRaw, next) {
+  const orig = origRaw.replace(/\r\n/g, '\n');
+  if (orig === next) {
+    const eolOnly = origRaw !== next;
+    return {
+      changed: eolOnly, adds: 0, dels: 0,
+      node: el('div', { className: 'dnote', textContent: eolOnly ? '変更なし（改行コードのみ LF に統一されます）' : '変更なし' }),
+    };
+  }
+  const ops = lineDiffOps(orig, next);
+  const CTX = 2;
+  const keep = new Array(ops.length).fill(false);
+  ops.forEach((o, i) => {
+    if (o[0] === ' ') return;
+    for (let k = Math.max(0, i - CTX); k <= Math.min(ops.length - 1, i + CTX); k++) keep[k] = true;
+  });
+  const pre = el('pre', { className: 'dpre' });
+  let adds = 0, dels = 0, gap = false;
+  ops.forEach((o, i) => {
+    if (!keep[i]) { gap = true; return; }
+    if (gap) { pre.append(el('span', { className: 'dl hunk', textContent: '⋯' })); gap = false; }
+    if (o[0] === '+') adds++;
+    if (o[0] === '-') dels++;
+    const cls = o[0] === '+' ? 'dl add' : o[0] === '-' ? 'dl del' : 'dl';
+    pre.append(el('span', { className: cls, textContent: (o[0] === ' ' ? '  ' : o[0] + ' ') + o[1] }));
+  });
+  return { changed: true, adds, dels, node: pre };
+}
+
+// エクスポート内容全体の差分モーダル。confirm:true で「この内容で書き戻す」
+// ボタンを出し、確定/キャンセルを boolean で resolve する。
+function showDiff(files, { confirm = false } = {}) {
+  const body = $('#diffBody');
+  body.textContent = '';
+  const bins = [];
+  for (const [path, data] of Object.entries(files)) {
+    if (typeof data !== 'string') { bins.push(path); continue; }
+    const head = el('div', { className: 'dfile', textContent: path });
+    body.append(head);
+    const orig = state.proj?.text(path);
+    if (orig == null) {
+      head.append(el('span', { className: 'dstat', textContent: '新規作成' }));
+      body.append(el('div', { className: 'dnote', textContent: '（元ファイルなし — 内容は生成プレビュー参照）' }));
+      continue;
+    }
+    const d = diffNode(orig, data);
+    if (d.adds || d.dels) head.append(el('span', { className: 'dstat', textContent: `+${d.adds} −${d.dels}` }));
+    body.append(d.node);
+  }
+  if (bins.length) {
+    body.append(el('div', { className: 'dfile', textContent: `画像 差し替え/追加 (${bins.length})` }));
+    body.append(el('pre', { className: 'dpre' },
+      bins.map((p) => el('span', { className: 'dl add', textContent: '~ ' + p }))));
+  }
+  $('#diffTitle').textContent = confirm ? '書き戻し内容の確認' : '差分確認';
+  $('#diffConfirm').hidden = !confirm;
+  $('#diffOverlay').hidden = false;
+  return new Promise((resolve) => {
+    const done = (v) => { $('#diffOverlay').hidden = true; resolve(v); };
+    $('#diffConfirm').onclick = () => done(true);
+    $('#diffClose').onclick = () => done(false);
+  });
 }
 
 $('#btnZip').addEventListener('click', async () => {
@@ -978,10 +1193,19 @@ $('#btnZip').addEventListener('click', async () => {
   } catch (e) { setStatus('ZIP書き出し失敗: ' + e.message); }
 });
 
+$('#btnDiff').addEventListener('click', async () => {
+  try { await showDiff(await exportFiles()); }
+  catch (e) { setStatus('差分表示失敗: ' + e.message); }
+});
+
 $('#btnWrite').addEventListener('click', async () => {
   try {
-    if (!state.template) throw new Error('config テンプレート未読込');
-    await writeFiles(state.proj, await exportFiles());
+    const files = await exportFiles();
+    // 消える行（parse が読めなかった内容）を書き戻す前に必ず見せる。
+    if (!(await showDiff(files, { confirm: true }))) { setStatus('書き戻しをキャンセルしました'); return; }
+    await writeFiles(state.proj, files);
+    // 書いた内容を「開いた時点の原文」として取り込む — 以後の差分がディスク実体と一致する。
+    for (const [p, d] of Object.entries(files)) if (typeof d === 'string') state.proj.texts.set(p, d);
     setStatus(`書き戻し完了: .ks 4本 + 画像 ${state.assets.size} 点 ✓`);
   } catch (e) { setStatus('書き戻し失敗: ' + e.message); }
 });
@@ -1028,24 +1252,42 @@ $('#resH').addEventListener('input', () => setResolution(state.res.w, parseInt($
 // ---- project open ---------------------------------------------------------
 function setStatus(t) { $('#status').textContent = t; }
 
+// 読込時の警告パネル + タブの ⚠ バッジ。parse report（読めずデフォルト化 /
+// 書き戻しで正規化される内容）はプロジェクトを開いた時にだけ変わる。
+function renderWarnings() {
+  const entries = Object.entries(state.reports).filter(([, msgs]) => msgs.length);
+  $('#warnSec').hidden = entries.length === 0;
+  const list = $('#warnList');
+  list.textContent = '';
+  for (const [screen, msgs] of entries) {
+    for (const msg of msgs) {
+      const item = el('div', { className: 'warnItem' });
+      item.append(el('b', { textContent: SCREENS[screen]?.path.split('/').pop() ?? screen }), `: ${msg}`);
+      list.append(item);
+    }
+  }
+  for (const t of document.querySelectorAll('#tabs .tab'))
+    t.classList.toggle('warn', !!state.reports[t.dataset.screen]?.length);
+}
+
 function ingest(proj) {
   state.proj = proj;
-  const T = (p) => proj.text(p);
-  const S = 'data/scenario/';
-  if (T(S + 'title.ks')) state.models.title = parseTitle(T(S + 'title.ks'));
-  if (T(S + 'cg.ks')) state.models.cg = parseCg(T(S + 'cg.ks'));
-  if (T(S + 'replay.ks')) state.models.replay = parseReplay(T(S + 'replay.ks'));
-  if (T(S + 'config.ks')) state.models.config = parseConfig(T(S + 'config.ks'));
-  if (T('tyrano/html/menu.html')) state.models.menu = parseMenuScreen(T('tyrano/html/menu.html'));
-  for (const k of ['save', 'load', 'backlog']) {
-    if (T(`tyrano/html/${k}.html`)) state.models[k] = parseSysScreen(T(`tyrano/html/${k}.html`), k);
+  state.reports = {};
+  for (const [kind, sc] of Object.entries(SCREENS)) {
+    const text = proj.text(sc.path);
+    if (!text) continue;
+    const report = [];
+    state.models[kind] = sc.parse(text, report);
+    if (report.length) state.reports[kind] = report;
   }
   // Match the editor stage to the project's real resolution (else exported
   // x/y would be in the wrong coordinate space).
-  const tjs = T(CONFIG_TJS);
+  const tjs = proj.text(CONFIG_TJS);
   if (tjs) setResolution(tjsInt(tjs, 'scWidth') ?? 1280, tjsInt(tjs, 'scHeight') ?? 720, { rerender: false });
   $('#btnZip').disabled = false;
+  $('#btnDiff').disabled = false;
   $('#btnWrite').disabled = !proj.writable;
+  renderWarnings();
   setStatus(`読込完了: ${proj.images.size} 画像 / ${proj.texts.size} ks` + (proj.writable ? '（書き戻し可）' : '（読み取りのみ）'));
   render();
 }
@@ -1066,6 +1308,12 @@ $('#folderInput').addEventListener('change', async (e) => {
 $('#projFilter').addEventListener('input', (e) => { state.projFilter = e.target.value; renderProjTray(); });
 
 // ---- tabs -----------------------------------------------------------------
+// レジストリの登録順がタブ順。画面追加時に HTML を触る必要はない。
+for (const [kind, sc] of Object.entries(SCREENS)) {
+  const t = el('div', { className: 'tab' + (kind === state.screen ? ' active' : ''), textContent: sc.tab });
+  t.dataset.screen = kind;
+  $('#tabs').append(t);
+}
 $('#tabs').addEventListener('click', (e) => {
   const t = e.target.closest('.tab'); if (!t) return;
   [...$('#tabs').children].forEach((c) => c.classList.toggle('active', c === t));
@@ -1076,10 +1324,8 @@ $('#tabs').addEventListener('click', (e) => {
 (async function boot() {
   if (!supportsPicker()) $('#btnWrite').title = 'File System Access 非対応ブラウザでは使用不可';
   try {
-    state.template = await (await fetch('./src/templates/config.template.ks')).text();
-    state.menuTemplate = await (await fetch('./src/templates/menu.template.html')).text();
-    for (const k of ['save', 'load', 'backlog']) {
-      state.sysTemplates[k] = await (await fetch(`./src/templates/${k}.template.html`)).text();
+    for (const sc of Object.values(SCREENS)) {
+      if (sc.templateUrl) sc.template = await (await fetch(sc.templateUrl)).text();
     }
     $('#btnZip').disabled = false; // emit works from defaults; no project needed to export
   } catch { setStatus('テンプレートの取得に失敗（http で配信してください）'); }

@@ -4,6 +4,14 @@
 // (title buttons; config block ② + skip/back coords; cg/replay frame). Blocks ④⑤ of
 // config.ks are FIXED — never parsed. Any missing/garbled field falls back to the
 // factory default, so a partial or hand-edited project still opens.
+//
+// Parse report: each parser takes an optional `report` array and pushes a
+// human-readable warning for anything it could NOT read back (fell back to the
+// default) or that a re-emit will NORMALIZE (non-uniform config_x spacing,
+// irregular grid). Because emit is full-regen, "couldn't read" means "will be
+// lost/normalized on write-back" — the GUI surfaces these on project open. The
+// returned model is unchanged (pure JSON, no report inside); callers that don't
+// pass a report (tools/template-diff etc.) are unaffected.
 
 import {
   defaultTitleModel, defaultConfigModel, defaultCgModel, defaultReplayModel,
@@ -37,6 +45,8 @@ const num = (v, fallback) => {
   return Number.isFinite(n) ? n : fallback;
 };
 
+const warn = (report, msg) => { if (report) report.push(msg); };
+
 // ---- title.ks -------------------------------------------------------------
 
 function routeFromAttrs(a) {
@@ -50,10 +60,11 @@ function routeFromAttrs(a) {
   return null;
 }
 
-export function parseTitle(text) {
+export function parseTitle(text, report) {
   const def = defaultTitleModel();
   try {
     const bg = text.match(/@?bg\s+storage\s*=\s*["']?([^"'\s\]]+)/i)?.[1];
+    if (bg === undefined) warn(report, '背景 (@bg storage=) が読めず、デフォルト背景になります');
 
     // Only buttons between *start and the following [s].
     const startIdx = text.search(/\*start\b/);
@@ -61,7 +72,8 @@ export function parseTitle(text) {
     const endIdx = region.search(/\[s\]/);
     const scoped = endIdx >= 0 ? region.slice(0, endIdx) : region;
 
-    const buttons = findButtons(scoped)
+    const all = findButtons(scoped);
+    const buttons = all
       .map((a) => {
         const route = routeFromAttrs(a);
         if (!route || a.graphic === undefined) return null;
@@ -75,43 +87,70 @@ export function parseTitle(text) {
       })
       .filter(Boolean);
 
-    if (buttons.length === 0) return def;
+    if (buttons.length < all.length)
+      warn(report, `graphic かルーティング属性 (target/storage/role) が読めない [button] ${all.length - buttons.length} 個をスキップ — 書き戻しで消えます`);
+    if (buttons.length === 0) {
+      warn(report, '*start〜[s] に有効な [button] が見つからず、画面全体がデフォルトに戻ります');
+      return def;
+    }
     return { bg: bg ?? def.bg, buttons };
   } catch {
+    warn(report, 'title.ks の解析に失敗 — 画面全体がデフォルトに戻ります');
     return def;
   }
 }
 
 // ---- config.ks (block ② + skip/back only) ---------------------------------
 
-export function parseConfig(text) {
+export function parseConfig(text, report) {
   const def = defaultConfigModel();
   try {
-    const imgPath = text.match(/tf\.img_path\s*=\s*['"]([^'"]*)['"]/)?.[1] ?? def.imgPath;
-    const btnW = num(text.match(/tf\.btn_w\s*=\s*(\d+)/)?.[1], def.btnW);
-    const btnH = num(text.match(/tf\.btn_h\s*=\s*(\d+)/)?.[1], def.btnH);
+    const miss = []; // fields that fell back to the default (one combined warning)
+    const imgPathRaw = text.match(/tf\.img_path\s*=\s*['"]([^'"]*)['"]/)?.[1];
+    if (imgPathRaw === undefined) miss.push('img_path');
+    const imgPath = imgPathRaw ?? def.imgPath;
+    const btnWRaw = text.match(/tf\.btn_w\s*=\s*(\d+)/)?.[1];
+    const btnHRaw = text.match(/tf\.btn_h\s*=\s*(\d+)/)?.[1];
+    if (btnWRaw === undefined) miss.push('btn_w');
+    if (btnHRaw === undefined) miss.push('btn_h');
+    const btnW = num(btnWRaw, def.btnW);
+    const btnH = num(btnHRaw, def.btnH);
 
     // config_x array — tolerate full-width spaces (U+3000) present in the stock source.
     const arrRaw = text.match(/tf\.config_x\s*=\s*\[([^\]]*)\]/)?.[1];
     const cx = arrRaw
       ? arrRaw.split(/[,\s　]+/).map((s) => parseInt(s, 10)).filter((n) => Number.isFinite(n))
       : null;
-    const muteX = cx && cx.length >= 3 ? cx[0] : def.muteX;
-    const startX = cx && cx.length >= 3 ? cx[1] : def.startX;
-    const gap = cx && cx.length >= 3 ? cx[2] - cx[1] : def.gap;
+    const cxOk = cx && cx.length >= 3;
+    if (!cxOk) miss.push('config_x');
+    else {
+      // The model is [muteX, startX, gap] — a re-emit reproduces cx only if it is
+      // 11 entries with uniform spacing from index 1 on. Warn when it isn't.
+      if (cx.length !== 11)
+        warn(report, `config_x が ${cx.length} 要素（正: 11）— 書き戻しで 11 要素に正規化されます`);
+      const g = cx[2] - cx[1];
+      if (!cx.slice(2).every((v, k) => v - cx[k + 1] === g))
+        warn(report, 'config_x の間隔が不均一 — 書き戻しで等間隔 (startX + n×gap) に正規化されます');
+    }
+    const muteX = cxOk ? cx[0] : def.muteX;
+    const startX = cxOk ? cx[1] : def.startX;
+    const gap = cxOk ? cx[2] - cx[1] : def.gap;
 
-    const rowY = {
-      bgm: num(text.match(/tf\.config_y_bgm\s*=\s*(\d+)/)?.[1], def.rowY.bgm),
-      se: num(text.match(/tf\.config_y_se\s*=\s*(\d+)/)?.[1], def.rowY.se),
-      ch: num(text.match(/tf\.config_y_ch\s*=\s*(\d+)/)?.[1], def.rowY.ch),
-      auto: num(text.match(/tf\.config_y_auto\s*=\s*(\d+)/)?.[1], def.rowY.auto),
+    const rowRaw = (k) => {
+      const v = text.match(new RegExp(`tf\\.config_y_${k}\\s*=\\s*(\\d+)`))?.[1];
+      if (v === undefined) miss.push(`config_y_${k}`);
+      return num(v, def.rowY[k]);
     };
+    const rowY = { bgm: rowRaw('bgm'), se: rowRaw('se'), ch: rowRaw('ch'), auto: rowRaw('auto') };
 
     // Skip + back buttons by their identifying attrs.
     const buttons = findButtons(text);
     const off = buttons.find((a) => a.name === 'unread_off');
     const on = buttons.find((a) => a.name === 'unread_on');
     const back = buttons.find((a) => typeof a.graphic === 'string' && /c_btn_back\.png/.test(a.graphic));
+    if (!off) miss.push('スキップOFFボタン');
+    if (!on) miss.push('スキップONボタン');
+    if (!back) miss.push('戻るボタン');
 
     const skip = {
       offX: num(off?.x, def.skip.offX),
@@ -128,6 +167,10 @@ export function parseConfig(text) {
     // is kept for the canvas preview (template stays verbatim on re-emit).
     const posTag = (text.match(/\[position\b[^\]]*\]/g) || [])
       .find((t) => /layer\s*=\s*["']message1["']/.test(t) && /\bleft\s*=/.test(t));
+    // The position IS emitted ({{TEXT_SAMPLE_X/Y}}), so an unreadable one is
+    // normalized on write-back → report it. The sample STRING is preview-only
+    // (never emitted), so its fallback loses nothing — no warning for it.
+    if (!posTag) miss.push('テキスト速度サンプル位置');
     const posAttrs = posTag ? parseAttrs(posTag.replace(/^\[position/, '')) : {};
     const textSample = {
       x: num(posAttrs.left, def.textSample.x),
@@ -135,8 +178,10 @@ export function parseConfig(text) {
       text: text.match(/tf\.text_sample\s*=\s*['"]([^'"]*)['"]/)?.[1] ?? def.textSample.text,
     };
 
+    if (miss.length) warn(report, `${miss.join(' / ')} が読めず、デフォルト値になります`);
     return { muteX, startX, gap, btnW, btnH, rowY, skip, back: backPos, imgPath, textSample };
   } catch {
+    warn(report, 'config.ks の解析に失敗 — 画面全体がデフォルトに戻ります');
     return def;
   }
 }
@@ -171,16 +216,36 @@ function inferGridGeometry(cellAttrs, origin, def) {
   return { cols, gapX, gapY };
 }
 
-function parseMenu(text, def) {
+/**
+ * True when every cell sits exactly where a row-major re-emit from the inferred
+ * geometry would place it. False means the write-back will MOVE cells (the emitter
+ * lays out a uniform grid) — the parse report warns about that normalization.
+ */
+function gridIsUniform(cellAttrs, origin, geom) {
+  return cellAttrs.every((a, i) => {
+    const x = parseInt(a.x, 10);
+    const y = parseInt(a.y, 10);
+    const ex = origin.left + (i % geom.cols) * (origin.w + geom.gapX);
+    const ey = origin.top + Math.floor(i / geom.cols) * (origin.h + geom.gapY);
+    return x === ex && y === ey;
+  });
+}
+
+function parseMenu(text, def, report) {
   try {
-    const bg = text.match(/\[bg\s+storage\s*=\s*["']([^"']+)["']/)?.[1] ?? def.bg;
+    const miss = []; // fields that fell back to the default (one combined warning)
+    const bgRaw = text.match(/\[bg\s+storage\s*=\s*["']([^"']+)["']/)?.[1];
+    if (bgRaw === undefined) miss.push('背景');
+    const bg = bgRaw ?? def.bg;
 
     // Label image: first [image ...] with a label_* storage.
     const labelTag = text.match(/\[image\b[^\]]*\]/g)?.find((t) => /label_/.test(t));
+    if (!labelTag) miss.push('ラベル画像');
     const label = labelTag ? parseAttrs(labelTag.replace(/^\[image/, '')) : {};
 
     // Close button: the [button] targeting *backtitle.
     const closeTag = findButtons(text).find((a) => a.target === '*backtitle');
+    if (!closeTag) miss.push('閉じるボタン');
 
     // Grid cells: every [cg_image_button]/[replay_image_button], in source order. The
     // grid ORIGIN + cell size come from the FIRST cell's x=/y=/width=/height= (the actual
@@ -205,6 +270,16 @@ function parseMenu(text, def) {
     // single-row grid gives no gapY, a single cell gives no gapX).
     const geom = inferGridGeometry(cellAttrList, { left, top, w, h }, def.grid);
 
+    if (cells.length === 0)
+      warn(report, 'グリッドセルが1つも見つからず、デフォルトのセル構成に置き換わります');
+    else if (cellAttrList.length > 1 && !gridIsUniform(cellAttrList, { left, top, w, h }, geom))
+      warn(report, 'グリッドが等間隔でないため、書き戻しで等間隔グリッド (cols×gapX×gapY) に正規化されます');
+    if (def.kind === 'replay') {
+      const noName = cells.filter((c) => !c.name).length;
+      if (noName) warn(report, `name のないセルが ${noName} 個 — 回想の開放判定 (sf.replay_view) のキーがありません`);
+    }
+    if (miss.length) warn(report, `${miss.join(' / ')} が読めず、デフォルト値になります`);
+
     return {
       kind: def.kind,
       bg,
@@ -223,12 +298,13 @@ function parseMenu(text, def) {
       cells: cells.length ? cells : def.cells,
     };
   } catch {
+    warn(report, `${def.kind}.ks の解析に失敗 — 画面全体がデフォルトに戻ります`);
     return def;
   }
 }
 
-export function parseCg(text) { return parseMenu(text, defaultCgModel()); }
-export function parseReplay(text) { return parseMenu(text, defaultReplayModel()); }
+export function parseCg(text, report) { return parseMenu(text, defaultCgModel(), report); }
+export function parseReplay(text, report) { return parseMenu(text, defaultReplayModel(), report); }
 
 /**
  * parseMenuScreen (PoC) — read the layout surface back from menu.html. Only our

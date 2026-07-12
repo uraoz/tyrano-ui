@@ -1,0 +1,7 @@
+[      61ms] [ERROR] Failed to load resource: the server responded with a status of 404 (File not found) @ http://localhost:8642/favicon.ico:0
+[   56256ms] NotFoundError: Failed to execute 'setPointerCapture' on 'Element': No active pointer with the given id is found.
+    at startDrag (http://localhost:8642/index.html:335:8)
+    at HTMLDivElement.<anonymous> (http://localhost:8642/index.html:316:46)
+    at eval (eval at evaluate (:303:30), <anonymous>:1:10)
+    at UtilityScript.evaluate (<anonymous>:305:16)
+    at UtilityScript.<anonymous> (<anonymous>:1:44)

@@ -86,11 +86,19 @@ Open `http://localhost:<port>/index.html`.
   set (`bg_base.png`, `label_{save,load,backlog}.png`, `menu_button_close.png` + its hover
   `2.png`, `arrow_up.png`, `arrow_down.png`); only the close button is inside `.menu_item`
   so only it gets a hover variant. Not asserted by `tools/verify` (same caveat as menu).
+- **読込時の警告** — parse が読めずデフォルトへフォールバックした項目、および
+  書き戻しで正規化される内容(不均一な `config_x`、不等間隔の CG グリッド、
+  `name` のない回想セル等)をプロジェクトを開いた時にサイドバー先頭へ警告表示
+  (該当タブにも ⚠)。full-regen 方式では「読めなかった内容」は書き戻しで消える
+  ため、その検出が目的。
+- **差分確認** — 開いた時点のファイルと再生成結果の行単位 diff(消える行が −)。
+  ヘッダーのボタンで随時閲覧できるほか、**直接書き戻しは必ずこのモーダルで
+  内容を確認してから実行**する(ZIP は非破壊なので確認なし)。
 - **ZIP書き出し** — download regenerated `.ks` under `data/scenario/` **plus every
   replaced image at its `data/image/**` path** (and, when the system-screen templates
   loaded, `tyrano/html/{menu,save,load,backlog}.html`).
 - **直接書き戻し** — write the four `.ks` and all replaced images straight back into
-  the project (Chromium).
+  the project (Chromium) — 上記の差分確認を挟む。
 
 ## Source layout
 
@@ -105,6 +113,16 @@ Open `http://localhost:<port>/index.html`.
 | `src/project.js` | ProjectIO — dir picker / FileList read (`.ks`/`.tjs`/`.html`), path resolution, write-back |
 | `src/zip.js` | Dependency-free STORE zip writer |
 | `index.html` | UI: canvas editor, inspector, config parametric panel, live preview |
+
+`index.html` is organized around a **screen registry** (`SCREENS`): each screen kind
+declares `{ tab, path, defaultModel, parse, emit, templateUrl?, optional?, renderStage,
+renderPanel, assetSlots, addDir }` in one object, and the tabs, model init, project
+ingest, template loading, stage/panel rendering, asset tray, preview and export all
+dispatch through it — adding a screen is one registry entry (plus its render/slot
+functions), not edits scattered across the file. Screens with a `templateUrl` need
+their fixed template fetched at boot; `optional: true` (the sys-screen PoCs) means
+"silently skip in export when the template is missing" while the four `.ks` screens
+are always exported (a missing config template makes export fail loudly).
 
 ## Correctness
 

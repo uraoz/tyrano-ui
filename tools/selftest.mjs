@@ -85,6 +85,25 @@ async function main() {
   ok(JSON.stringify(rt.cells) === JSON.stringify(cells8), `cg: 8-cell multi-row cells round-trip (got ${rt.cells.length})`);
   ok(rt.grid.cols === 6 && rt.grid.gapX === 30 && rt.grid.gapY === 30, `cg: grid geometry inferred from cells (cols=${rt.grid.cols} gapX=${rt.grid.gapX} gapY=${rt.grid.gapY})`);
 
+  // --- parse report: stock parses CLEAN (no fallback warnings); garbled input
+  // warns about what a write-back would normalize or silently drop. The report
+  // is a side channel — the returned model must stay identical with/without it. ---
+  const rep = (fn, text) => { const r = []; fn(text, r); return r; };
+  const [titleText, configText] = await Promise.all([read('title.ks'), read('config.ks')]);
+  ok(rep(parseTitle, titleText).length === 0, 'report: stock title.ks parses clean');
+  ok(rep(parseConfig, configText).length === 0, 'report: stock config.ks parses clean');
+  ok(rep(parseCg, await read('cg.ks')).length === 0, 'report: stock cg.ks parses clean');
+  ok(rep(parseReplay, await read('replay.ks')).length === 0, 'report: stock replay.ks parses clean');
+  ok(rep(parseTitle, '*start\n[s]').length > 0, 'report: button-less title warns (whole-screen default)');
+  const crooked = configText.replace(/tf\.config_x\s*=\s*\[[^\]]*\]/,
+    'tf.config_x = [1040, 400, 460, 508, 562, 616, 670, 724, 778, 832, 886]');
+  ok(rep(parseConfig, crooked).some((w) => w.includes('不均一')), 'report: non-uniform config_x warns of normalization');
+  // 4th cell moved off-grid → a uniform re-emit would relocate it → must warn
+  const irrCg = emitCg({ ...cg, grid: grid8, cells: cells8.slice(0, 4) }).replace('x=630 y=130', 'x=999 y=130');
+  ok(rep(parseCg, irrCg).some((w) => w.includes('正規化')), 'report: irregular cg grid warns of normalization');
+  const nameless = emitReplay({ ...rp, cells: [{ graphic: 'a.jpg' }] });
+  ok(rep(parseReplay, nameless).some((w) => w.includes('name')), 'report: replay cell without name= warns');
+
   // --- save/load/backlog(sys) PoC: stock->defaults, emit->parse round-trip ---
   for (const kind of ['save', 'load', 'backlog']) {
     const tpl = await readFile(path.join(TPL_DIR, `${kind}.template.html`), 'utf8');
