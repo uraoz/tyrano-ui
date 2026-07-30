@@ -27,6 +27,12 @@
   .sprite.selected { outline:2px solid var(--sel); z-index:5; }
   .sprite img { display:block; width:100%; height:100%; pointer-events:none; -webkit-user-drag:none; }
   .sprite.ph { background:rgba(124,156,255,.15); color:var(--accent); font-size:10px; display:flex; align-items:center; justify-content:center; text-align:center; overflow:hidden; }
+  /* メッセージウィンドウのリサイズハンドル（game 画面）。表示/非表示は CSS だけで
+     決める — select() はノードの .selected クラスを付け替えるだけで再描画しないので、
+     JS 側で出し分けるとクリックしてもハンドルが出ない。サイズはステージの縮尺に
+     合わせて JS 側でゲームpx を決める（画面上は常に約10px）。 */
+  .rhandle { position:absolute; display:none; background:var(--sel); border:1px solid #11131a; border-radius:2px; z-index:6; }
+  .sprite.selected > .rhandle { display:block; }
   /* Text-content sprite (config text-speed sample) — one line, never wraps, game-px font/color (matches *ch_speed_change: #66564C). */
   .sprite.txt { white-space:nowrap; color:#66564C; font:24px/1.2 "Yu Gothic","Hiragino Kaku Gothic ProN",sans-serif; background:rgba(255,255,255,.4); padding:2px 4px; }
   aside { width:340px; background:var(--panel); border-left:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
@@ -813,21 +819,82 @@ function menuButtonPos() {
     : { x: state.res.w - 70, y: state.res.h - 70, fromConfig: false };
 }
 
+// メッセージウィンドウのリサイズハンドル（窓を選択すると表示）。8方向。
+//   dir  … 'n','s','e','w' の組み合わせ（含む辺を動かす）
+//   fx/fy … box 内での位置（0=左/上, .5=中央, 1=右/下）
+const RESIZE_DIRS = [
+  { dir: 'nw', fx: 0, fy: 0, cur: 'nwse-resize' }, { dir: 'n', fx: 0.5, fy: 0, cur: 'ns-resize' }, { dir: 'ne', fx: 1, fy: 0, cur: 'nesw-resize' },
+  { dir: 'w', fx: 0, fy: 0.5, cur: 'ew-resize' }, { dir: 'e', fx: 1, fy: 0.5, cur: 'ew-resize' },
+  { dir: 'sw', fx: 0, fy: 1, cur: 'nesw-resize' }, { dir: 's', fx: 0.5, fy: 1, cur: 'ns-resize' }, { dir: 'se', fx: 1, fy: 1, cur: 'nwse-resize' },
+];
+const MIN_WIN = 40;   // これ以上は縮めない（ゲームpx）
+
+function addResizeHandles(box, msg) {
+  // ハンドルはステージの CSS transform で縮むので、画面上で常に約10px に見えるよう
+  // ゲームpx 側を 1/SCALE 倍する（2560×1440 のプロジェクトでも摘まめる大きさに）。
+  const size = Math.max(8, Math.round(10 / SCALE));
+  for (const h of RESIZE_DIRS) {
+    const n = el('div', { className: 'rhandle' });
+    n.style.cssText = `width:${size}px; height:${size}px; cursor:${h.cur};`
+      + `left:calc(${h.fx * 100}% - ${size / 2}px); top:calc(${h.fy * 100}% - ${size / 2}px);`;
+    n.title = 'ドラッグでウィンドウをリサイズ';
+    n.addEventListener('pointerdown', (e) => startResize(e, h.dir, box, msg, n));
+    box.append(n);
+  }
+}
+
+let resizing = null;
+function startResize(e, dir, box, msg, handle) {
+  e.preventDefault();
+  e.stopPropagation();          // 窓本体のドラッグ（移動）を始動させない
+  resizing = {
+    dir, box, msg, handle, sx: e.clientX, sy: e.clientY,
+    ox: msg.left, oy: msg.top, ow: msg.width, oh: msg.height,
+    tag: newGesture('resize'),  // 1ドラッグ = Undo 1エントリ
+  };
+  handle.setPointerCapture(e.pointerId);
+}
+stage.addEventListener('pointermove', (e) => {
+  if (!resizing) return;
+  const r = resizing;
+  const dx = Math.round((e.clientX - r.sx) / SCALE);
+  const dy = Math.round((e.clientY - r.sy) / SCALE);
+  let { ox: left, oy: top, ow: width, oh: height } = r;
+  // 西/北ハンドルは辺を動かす = left/top と幅/高さが逆方向に動く。最小サイズで頭打ち。
+  if (r.dir.includes('w')) { const d = Math.min(dx, r.ow - MIN_WIN); left = r.ox + d; width = r.ow - d; }
+  if (r.dir.includes('e')) width = Math.max(MIN_WIN, r.ow + dx);
+  if (r.dir.includes('n')) { const d = Math.min(dy, r.oh - MIN_WIN); top = r.oy + d; height = r.oh - d; }
+  if (r.dir.includes('s')) height = Math.max(MIN_WIN, r.oh + dy);
+  mutate(() => { r.msg.left = left; r.msg.top = top; r.msg.width = width; r.msg.height = height; }, r.tag);
+  // ドラッグ中は再描画しない（ノードが作り直されるとポインタキャプチャが切れる）。
+  // 実ノードを直接動かし、プレビューだけ更新する — 移動ドラッグと同じ方針。
+  r.box.style.left = left + 'px'; r.box.style.top = top + 'px';
+  r.box.style.width = width + 'px'; r.box.style.height = height + 'px';
+  refreshPreview();
+});
+stage.addEventListener('pointerup', () => { if (resizing) { resizing = null; render(); } });
+
 function renderGameScreen() {
   const m = state.models.game;
   const msg = m.message;
   setBg(imgURL(m.bg, gameBgBase));
 
-  // メッセージウィンドウ本体（ドラッグで left/top、サイズはパネルの数値フィールド）
-  const box = el('div', { className: 'sprite' + (sameSel({ kind: 'game-msg', ref: 0 }) ? ' selected' : '') });
+  // メッセージウィンドウ本体（ドラッグで left/top、選択中はハンドルでリサイズ）
+  const selected = sameSel({ kind: 'game-msg', ref: 0 });
+  const box = el('div', { className: 'sprite' + (selected ? ' selected' : '') });
   box.style.left = msg.left + 'px'; box.style.top = msg.top + 'px';
   box.style.width = msg.width + 'px'; box.style.height = msg.height + 'px';
+  // 半透明にするのは「窓の塗り」だけ。opacity を box 自体に掛けると子（余白枠・
+  // リサイズハンドル）まで薄くなるので、塗りは専用の子ノードに分ける。
+  const fill = el('div');
   const frameURL = msg.frame ? imgURL(msg.frame, imageBase) : null;
-  if (frameURL) box.style.background = `url("${frameURL}") no-repeat left top`;
-  else box.style.backgroundColor = cssColor(msg.color, '#000');
   const op = cssOpacity(msg.opacity);
-  // 未指定なら Config.tjs の frameOpacity（stock 128/255）が効く。
-  box.style.opacity = msg.visible ? (op != null ? op : 0.5) : 0.15;
+  fill.style.cssText = 'position:absolute; inset:0; pointer-events:none;'
+    // frame 画像はエンジンと同じく等倍・左上・no-repeat（[bg] の全画面フィットとは別物）
+    + (frameURL ? `background:url("${frameURL}") no-repeat left top;` : `background-color:${cssColor(msg.color, '#000')};`)
+    // 未指定なら Config.tjs の frameOpacity（stock 128/255）が効く。
+    + `opacity:${msg.visible ? (op != null ? op : 0.5) : 0.15};`;
+  box.append(fill);
   box.title = msg.visible ? 'メッセージウィンドウ' : 'メッセージウィンドウ（visible=false）';
   // 文字表示領域（margin の内側）
   const inner = el('div');
@@ -835,6 +902,7 @@ function renderGameScreen() {
   box.append(inner);
   const boxOpts = { selKey: { kind: 'game-msg', ref: 0 }, onMove: (x, y) => { msg.left = x; msg.top = y; } };
   box.addEventListener('pointerdown', (e) => startDrag(e, boxOpts, box));
+  addResizeHandles(box, msg);   // 表示は .sprite.selected > .rhandle（CSS）で切り替え
   stage.append(box);
 
   // 名前欄 [ptext chara_name_area]（エンジンはここに名前テキストを流し込む）
@@ -1221,7 +1289,8 @@ function renderGamePanel(host) {
   host.append(renderSceneImport());
   host.append(renderRoleButtonList(m));
   host.append(el('div', { className: 'hint', textContent:
-    '出力先は data/scenario/gamescreen.ks（ツール専有の新規ファイル）。本編シナリオの好きな位置に @call storage="gamescreen.ks" と書いて呼び出してください。'
+    'メッセージウィンドウはドラッグで移動、クリックで選択すると四隅・各辺のハンドルでリサイズできます（数値入力も可）。'
+    + ' 出力先は data/scenario/gamescreen.ks（ツール専有の新規ファイル）。本編シナリオの好きな位置に @call storage="gamescreen.ks" と書いて呼び出してください。'
     + ' 呼んだ時点の状態を設定するファイルなので、以降に自分で書いた [position] などはそのまま効きます。'
     + ' 内蔵メニューボタンの位置は data/system/Config.tjs の configLeft/configTop 依存で、ここからは変更しません（自由配置したいならロールボタンを使ってください）。' }));
 }

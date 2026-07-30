@@ -99,7 +99,9 @@ or `src/` changes.
   idiom as the stock `@call storage="tyrano.ks"`). It sets the state **at the point you
   call it** — any `[position]` you write later in your script still applies.
   Parametric surface: `[bg]` storage/time; the message window's left/top/width/height
-  (drag the box on the canvas), the four margins, `frame` image / `color` / `opacity`
+  (drag the box to move it; click it to select and **drag any of the 8 handles to
+  resize** — corners and edge midpoints; the numeric fields do the same), the four
+  margins, `frame` image / `color` / `opacity`
   (frame and color are mutually exclusive in the engine; opacity pairs with either; all
   empty = your `Config.tjs` defaults), the `chara_name_area` `[ptext]` (on/off + x/y/
   color/size/bold, draggable), `@showmenubutton` / `@hidemenubutton`, and a list of
