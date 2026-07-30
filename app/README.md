@@ -19,11 +19,42 @@ npx serve app        # or: python -m http.server -d app 8799
 
 Open `http://localhost:<port>/index.html`.
 
+### Single-file build (for `file://` distribution)
+
+`tools/build.mjs` bundles `index.html` + every `src/*.js` module + all five
+templates into **one** self-contained HTML file with no `import`/`fetch` left
+in it, so it opens directly by double-clicking (`file://`) — no server, no
+directory of supporting files to hand someone.
+
+```
+node tools/build.mjs [--out=app/dist/index.html]   # or: npm run build (from app/)
+```
+
+Each `src/*.js` module is wrapped in its own IIFE rather than flattened into
+one scope (flattening would collide — e.g. `emit.js` and `parse.js` each
+declare their own top-level `SYS_LABEL_CLASS`); `import`/`export` become
+`const {..} = __mod_x` / plain declarations, matching real ESM scoping. The
+five templates are embedded as JS string literals keyed by the same
+`templateUrl` the `SCREENS` registry already uses, so `boot()`'s only change
+is a `TEMPLATES[...]` lookup instead of `fetch()`. This is a small
+special-cased transform for exactly this repo's import/export shapes, not a
+general bundler — if `app/index.html`'s script structure changes shape (the
+`<script type="module">` block, its import lines, or the `fetch()` template
+loader), `build.mjs` throws rather than silently producing a broken bundle.
+The output is gitignored (`app/dist/`); regenerate it whenever `index.html`
+or `src/` changes.
+
 - **プロジェクトを開く** — pick a TyranoScript project root (Chromium; File System
   Access API). Reads existing `.ks` + images and pre-populates the editor.
 - **フォルダ読込** — Firefox/Safari fallback (`<input webkitdirectory>`, read-only).
 - Edit: drag sprites on the stage; config uses the parametric panel
   (startX/gap/muteX/rowY/btnW·H/skip/back) that re-lays-out all 42 grid buttons live.
+- **元に戻す / やり直す** (Ctrl+Z / Ctrl+Y, or Ctrl+Shift+Z) — undo/redo for every
+  model edit (drag, scrub, typed field, cell add/delete/reorder, route change, …).
+  A drag or scrub gesture is one undo step; the keyboard shortcut is ignored while a
+  text field has focus so it doesn't fight that field's own native undo (the toolbar
+  buttons still work there). Opening a project resets the history. Asset replacements
+  are not model state and are not covered by undo.
 - **解像度 (W×H)** — the header field sets the logical game resolution the editor
   stage uses. It defaults to 1280×720 and is **auto-read** from the opened project's
   `data/system/Config.tjs` (`scWidth`/`scHeight`); the stage resizes to that coordinate

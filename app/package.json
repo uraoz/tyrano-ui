@@ -3,5 +3,8 @@
   "version": "0.1.0",
   "description": "TyranoScript UI Designer — models + KsEmitter (browser + Node isomorphic ESM).",
   "type": "module",
-  "private": true
+  "private": true,
+  "scripts": {
+    "build": "node ../tools/build.mjs"
+  }
 }

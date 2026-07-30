@@ -96,6 +96,8 @@
     <button id="btnZip" disabled>ZIP書き出し</button>
     <button id="btnDiff" disabled title="開いた時点のファイルと再生成結果の差分を表示">差分確認</button>
     <button id="btnWrite" disabled>直接書き戻し</button>
+    <button id="btnUndo" disabled title="元に戻す (Ctrl+Z)">↶ 元に戻す</button>
+    <button id="btnRedo" disabled title="やり直す (Ctrl+Y)">↷ やり直す</button>
     <div class="resctl" title="ゲーム画面の解像度（data/system/Config.tjs の scWidth / scHeight）">
       <label>解像度</label>
       <input id="resW" type="number" min="1" step="1" value="1280" />
@@ -268,9 +270,52 @@ const state = {
 // 将来の Undo はそこで履歴をクリアする)。
 let gestureSeq = 0;
 const newGesture = (kind) => `${kind}:${++gestureSeq}`;
+
+// ---- Undo / Redo ------------------------------------------------------------
+// Snapshots the WHOLE state.models (not just the active screen's) before each
+// new gesture, because a mutate() call is not guaranteed to touch state.screen's
+// model — maybeSyncBtnSize() writes into state.models.config from the project
+// image browser regardless of which tab is active. Models are pure JSON (see
+// "Model invariants" in CLAUDE.md), so structuredClone is cheap and safe.
+// Coalescing policy (left open by the todo #3 comment above): consecutive
+// mutate() calls sharing the same non-null `tag` — one drag, one scrub, one
+// continuous typing session into a field that survives re-render (renderStageOnly
+// paths) — collapse into a single undo entry. A tag change, a null tag (one-off
+// edit), or ingest()'s wholesale model swap all start a fresh entry.
+const UNDO_LIMIT = 200;
+const history = { past: [], future: [], lastTag: null };
+function snapshotModels() { return structuredClone(state.models); }
+function updateUndoButtons() {
+  $('#btnUndo').disabled = !history.past.length;
+  $('#btnRedo').disabled = !history.future.length;
+}
 function mutate(fn, tag = null) {
+  if (tag == null || tag !== history.lastTag) {
+    history.past.push(snapshotModels());
+    if (history.past.length > UNDO_LIMIT) history.past.shift();
+    history.future = [];
+    history.lastTag = tag;
+  }
   fn();
-  // (将来) ここで Undo スナップショット / dirty フラグ。tag で合体判定。
+  updateUndoButtons();
+}
+function undo() {
+  if (!history.past.length) return;
+  history.future.push(snapshotModels());
+  state.models = history.past.pop();
+  history.lastTag = null;
+  state.selected = null; // may reference an index a restored model no longer has
+  updateUndoButtons();
+  render();
+}
+function redo() {
+  if (!history.future.length) return;
+  history.past.push(snapshotModels());
+  state.models = history.future.pop();
+  history.lastTag = null;
+  state.selected = null;
+  updateUndoButtons();
+  render();
 }
 
 // ---- asset resolution (mirror of Tyrano's base dirs) ----------------------
@@ -1226,6 +1271,20 @@ $('#btnDiff').addEventListener('click', async () => {
   catch (e) { setStatus('差分表示失敗: ' + e.message); }
 });
 
+$('#btnUndo').addEventListener('click', undo);
+$('#btnRedo').addEventListener('click', redo);
+// Ctrl/Cmd+Z / Ctrl/Cmd+Y (or +Shift+Z) — ignored while a text field has focus so
+// the field's own native undo isn't fought over (numField/textField/etc. already
+// commit each keystroke through mutate(); the toolbar buttons still work there).
+window.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  const t = document.activeElement?.tagName;
+  if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') return;
+  const k = e.key.toLowerCase();
+  if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+  else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
+});
+
 $('#btnWrite').addEventListener('click', async () => {
   try {
     const files = await exportFiles();
@@ -1302,7 +1361,8 @@ function ingest(proj) {
   state.proj = proj;
   state.reports = {};
   // モデルの一括差し替え — mutate() を通さない唯一のモデル書き込み。プロジェクトを
-  // 開く=編集履歴のリセット点で、将来の Undo はここで履歴をクリアする。
+  // 開く=編集履歴のリセット点なので、ここで Undo 履歴をクリアする。
+  history.past = []; history.future = []; history.lastTag = null;
   for (const [kind, sc] of Object.entries(SCREENS)) {
     const text = proj.text(sc.path);
     if (!text) continue;
@@ -1317,6 +1377,7 @@ function ingest(proj) {
   $('#btnZip').disabled = false;
   $('#btnDiff').disabled = false;
   $('#btnWrite').disabled = !proj.writable;
+  updateUndoButtons();
   renderWarnings();
   setStatus(`読込完了: ${proj.images.size} 画像 / ${proj.texts.size} ks` + (proj.writable ? '（書き戻し可）' : '（読み取りのみ）'));
   render();

@@ -2,5 +2,6 @@
 /tyranoscript_v603b
 node_modules/
 tools/verify/verify-*.png
+/app/dist
 CLAUDE.md
 .playwright-mcp/
