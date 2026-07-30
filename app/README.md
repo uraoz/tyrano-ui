@@ -4,8 +4,10 @@ Browser app that visually lays out the four scenario-defined UI screens
 (`title` / `cg` / `replay` / `config`) and regenerates their `.ks` files.
 See `../docs/DESIGN.md` for the authoritative spec.
 
-It also has **PoC editors for the engine's HTML+CSS system screens** — `menu(sys)`,
-`save(sys)`, `load(sys)` and `backlog(sys)` tabs. See the notes below and DESIGN §8.4.
+It also edits the in-game default view — the **`game(本編)`** tab (background + message
+window + menu button), which regenerates a NEW tool-owned `data/scenario/gamescreen.ks`
+(DESIGN §8.5) — and has **PoC editors for the engine's HTML+CSS system screens** —
+`menu(sys)`, `save(sys)`, `load(sys)` and `backlog(sys)` tabs (DESIGN §8.4).
 
 ## Run
 
@@ -89,6 +91,32 @@ or `src/` changes.
   stays inside the "replace content, not name" boundary. Reuses the same override
   map + write-back as the fixed slots. Requires a project opened via the picker
   (or フォルダ読込).
+- **game(本編)** — the screen the player actually plays on: background, message window
+  and menu button. Unlike the other `.ks` screens there is no stock file to regenerate:
+  the stock writes these tags into `scene1.ks`, i.e. **your story file**, which the tool
+  never rewrites. Instead it generates a new, tool-owned `data/scenario/gamescreen.ks`
+  that you call from your own scenario with `@call storage="gamescreen.ks"` (the same
+  idiom as the stock `@call storage="tyrano.ks"`). It sets the state **at the point you
+  call it** — any `[position]` you write later in your script still applies.
+  Parametric surface: `[bg]` storage/time; the message window's left/top/width/height
+  (drag the box on the canvas), the four margins, `frame` image / `color` / `opacity`
+  (frame and color are mutually exclusive in the engine; opacity pairs with either; all
+  empty = your `Config.tjs` defaults), the `chara_name_area` `[ptext]` (on/off + x/y/
+  color/size/bold, draggable), `@showmenubutton` / `@hidemenubutton`, and a list of
+  **role buttons** (`[button role=…]` — save/load/auto/skip/…; add, reorder, drag, and
+  pick from the engine's 12 real roles). The built-in menu button (`.button_menu`) is
+  drawn as a **non-draggable ghost**: its position comes only from `Config.tjs`
+  (`configLeft`/`configTop`, default screen bottom-right −70px), which the tool does not
+  write — use role buttons if you want free placement. Its image
+  (`tyrano/images/system/button_menu.png`) is byte-replaceable like any other asset.
+  **既存シーンから取り込み** — pick one of your own `data/scenario/*.ks` (tool-owned files
+  are excluded from the list) to pre-populate the editor from a project's real look. It
+  reads the **initial** window setup only: the `[position]` tags up to the point where the
+  script re-lays the window mid-scene (a story typically switches to full-screen novel mode
+  and back). The source file is **only read, never written** — output always goes to
+  `gamescreen.ks` — and everything the import could not carry over (how many `[position]`
+  tags were left behind, a later `@hidemenubutton`, the role buttons taken, …) is listed in
+  the 読込時の警告 panel. The import is undoable like any other edit.
 - **menu(sys)** *(PoC — the engine's `tyrano/html/menu.html` system screen)* — unlike
   the four `.ks` screens this one is HTML+CSS, so it is regenerated as **menu.html**,
   not `.ks`, and written to `tyrano/html/`. The stock template is kept **verbatim**
@@ -125,11 +153,12 @@ or `src/` changes.
 - **差分確認** — 開いた時点のファイルと再生成結果の行単位 diff(消える行が −)。
   ヘッダーのボタンで随時閲覧できるほか、**直接書き戻しは必ずこのモーダルで
   内容を確認してから実行**する(ZIP は非破壊なので確認なし)。
-- **ZIP書き出し** — download regenerated `.ks` under `data/scenario/` **plus every
-  replaced image at its `data/image/**` path** (and, when the system-screen templates
-  loaded, `tyrano/html/{menu,save,load,backlog}.html`).
-- **直接書き戻し** — write the four `.ks` and all replaced images straight back into
-  the project (Chromium) — 上記の差分確認を挟む。
+- **ZIP書き出し** — download regenerated `.ks` under `data/scenario/` (the four screens
+  + `gamescreen.ks`) **plus every replaced image at its `data/image/**` path** (and, when
+  the system-screen templates loaded, `tyrano/html/{menu,save,load,backlog}.html`).
+- **直接書き戻し** — write the generated `.ks`/`.html` and all replaced images straight
+  back into the project (Chromium) — 上記の差分確認を挟む。`gamescreen.ks` は新規作成
+  として差分モーダルに出る（既存の物語ファイルは書き換えません）。
 
 ## Source layout
 

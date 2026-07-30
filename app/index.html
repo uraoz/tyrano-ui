@@ -154,9 +154,9 @@
 </div>
 
 <script type="module">
-import { defaultTitleModel, defaultCgModel, defaultReplayModel, defaultConfigModel, defaultMenuScreenModel, defaultSaveScreenModel, defaultLoadScreenModel, defaultBacklogScreenModel, computeConfigX } from './src/models.js';
-import { emitTitle, emitCg, emitReplay, emitConfig, emitMenuScreen, emitSysScreen } from './src/emit.js';
-import { parseTitle, parseCg, parseReplay, parseConfig, parseMenuScreen, parseSysScreen } from './src/parse.js';
+import { defaultTitleModel, defaultCgModel, defaultReplayModel, defaultConfigModel, defaultGameScreenModel, defaultRoleButton, ROLE_BUTTON_ROLES, defaultMenuScreenModel, defaultSaveScreenModel, defaultLoadScreenModel, defaultBacklogScreenModel, computeConfigX } from './src/models.js';
+import { emitTitle, emitCg, emitReplay, emitConfig, emitGameScreen, emitMenuScreen, emitSysScreen } from './src/emit.js';
+import { parseTitle, parseCg, parseReplay, parseConfig, parseGameScreen, importGameScreenFromScenario, parseMenuScreen, parseSysScreen } from './src/parse.js';
 import { makeZip } from './src/zip.js';
 import { supportsPicker, openViaPicker, openViaFileList, writeFiles, resolvePath } from './src/project.js';
 
@@ -209,6 +209,16 @@ const SCREENS = {
     templateUrl: './src/templates/config.template.ks',
     renderStage: renderConfig, renderPanel: renderConfigPanel,
     assetSlots: configSlots, addDir: 'data/image/config',
+  },
+  // 本編のデフォルト画面 (DESIGN §8.5)。他の .ks 画面と違い stock に対応ファイルが
+  // 無い — stock はこれらのタグを scene1.ks（ユーザーの物語ファイル）に書くので、
+  // ツールは新規の専有ファイルを生成し、ユーザーが @call で呼ぶ。物語ファイルは
+  // 読むだけ（全再生成すれば本文が消える）。
+  game: {
+    tab: 'game(本編)', path: 'data/scenario/gamescreen.ks',
+    defaultModel: defaultGameScreenModel, parse: parseGameScreen, emit: emitGameScreen,
+    renderStage: renderGameScreen, renderPanel: renderGamePanel,
+    assetSlots: gameSlots, addDir: 'data/image',
   },
   menu: {
     tab: 'menu(sys)', path: 'tyrano/html/menu.html',
@@ -462,6 +472,21 @@ function gridSlots(m) {
   slots.push({ label: 'close graphic', ref: m.close.graphic, baseDir: imageBase });
   if (m.close.enterimg) slots.push({ label: 'close enterimg', ref: m.close.enterimg, baseDir: imageBase });
   m.cells.forEach((c, i) => slots.push({ label: `cell${i + 1}`, ref: c.graphic.split(',')[0], baseDir: 'data/bgimage' }));
+  return slots;
+}
+
+// game(本編): 参照先ディレクトリが要素ごとに違う — [bg] は data/bgimage、
+// [position frame=] と [button graphic=] は data/image、内蔵メニューボタンは
+// tyrano/images/system（名前は lang.js 固定なのでバイト差し替えのみ）。
+function gameSlots(m) {
+  const slots = [];
+  if (m.bg) slots.push({ label: '背景 (bg)', ref: m.bg, baseDir: gameBgBase });
+  if (m.message.frame) slots.push({ label: 'メッセージ枠 (frame)', ref: m.message.frame, baseDir: imageBase });
+  slots.push({ label: 'メニューボタン (button_menu.png)', ref: 'button_menu.png', baseDir: SYS_BASE });
+  m.roleButtons.forEach((b, i) => {
+    slots.push({ label: `role${i + 1} (${b.role}) graphic`, ref: b.graphic, baseDir: imageBase });
+    if (b.enterimg) slots.push({ label: `role${i + 1} enterimg`, ref: b.enterimg, baseDir: imageBase });
+  });
   return slots;
 }
 
@@ -754,6 +779,91 @@ function renderConfig() {
   // emitted into the [position] tag; the string is display-only. Draggable.
   stage.append(makeSprite({ text: m.textSample.text || 'サンプルテキスト', x: m.textSample.x, y: m.textSample.y, label: 'text sample',
     selKey: { kind: 'cfg-textsample', ref: 0 }, onMove: (x, y) => { m.textSample.x = x; m.textSample.y = y; } }));
+}
+
+// ---- game(本編) 画面 — bg + メッセージウィンドウ + メニューボタン (DESIGN §8.5) ----
+// この画面だけ主役が画像ではなく「箱」(メッセージウィンドウ)なので makeSprite では
+// なく専用ノードを組む。frame 画像はエンジンと同じく等倍・左上基準・no-repeat
+// （engine は background-size を設定しない）で、[bg] の全画面フィットとは別物。
+const gameBgBase = 'data/bgimage';   // [bg storage=] の解決基準
+
+/** '0xRRGGBB' → '#RRGGBB'（エンジンの $.convertColor 相当）。空なら fallback。 */
+function cssColor(v, fallback) {
+  const s = String(v ?? '').trim();
+  if (!s) return fallback;
+  return /^0x[0-9a-f]{6}$/i.test(s) ? '#' + s.slice(2) : s;
+}
+/** [position opacity] は 0–255（エンジンが /255 する）。空/不正なら null。 */
+function cssOpacity(v) {
+  const n = parseInt(v, 10);
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n / 255)) : null;
+}
+/**
+ * 内蔵メニューボタン (.button_menu) の描画位置。kag.js は Config.tjs の
+ * configLeft/configTop を使い、どちらかが -1 なら (scWidth−70, scHeight−70)。
+ * READ-ONLY — 表示にしか使わない。位置を動かす手段は Config.tjs しか無く、
+ * その書き戻しはスコープ外（DESIGN §8.5 (C)）なのでゴースト表示に留める。
+ */
+function menuButtonPos() {
+  const tjs = state.proj?.text(CONFIG_TJS);
+  const l = tjs ? tjsInt(tjs, 'configLeft') : null;
+  const t = tjs ? tjsInt(tjs, 'configTop') : null;
+  return (l != null && t != null && l !== -1 && t !== -1)
+    ? { x: l, y: t, fromConfig: true }
+    : { x: state.res.w - 70, y: state.res.h - 70, fromConfig: false };
+}
+
+function renderGameScreen() {
+  const m = state.models.game;
+  const msg = m.message;
+  setBg(imgURL(m.bg, gameBgBase));
+
+  // メッセージウィンドウ本体（ドラッグで left/top、サイズはパネルの数値フィールド）
+  const box = el('div', { className: 'sprite' + (sameSel({ kind: 'game-msg', ref: 0 }) ? ' selected' : '') });
+  box.style.left = msg.left + 'px'; box.style.top = msg.top + 'px';
+  box.style.width = msg.width + 'px'; box.style.height = msg.height + 'px';
+  const frameURL = msg.frame ? imgURL(msg.frame, imageBase) : null;
+  if (frameURL) box.style.background = `url("${frameURL}") no-repeat left top`;
+  else box.style.backgroundColor = cssColor(msg.color, '#000');
+  const op = cssOpacity(msg.opacity);
+  // 未指定なら Config.tjs の frameOpacity（stock 128/255）が効く。
+  box.style.opacity = msg.visible ? (op != null ? op : 0.5) : 0.15;
+  box.title = msg.visible ? 'メッセージウィンドウ' : 'メッセージウィンドウ（visible=false）';
+  // 文字表示領域（margin の内側）
+  const inner = el('div');
+  inner.style.cssText = `position:absolute; left:${msg.marginL}px; top:${msg.marginT}px; right:${msg.marginR}px; bottom:${msg.marginB}px; outline:1px dashed rgba(255,255,255,.5); pointer-events:none;`;
+  box.append(inner);
+  const boxOpts = { selKey: { kind: 'game-msg', ref: 0 }, onMove: (x, y) => { msg.left = x; msg.top = y; } };
+  box.addEventListener('pointerdown', (e) => startDrag(e, boxOpts, box));
+  stage.append(box);
+
+  // 名前欄 [ptext chara_name_area]（エンジンはここに名前テキストを流し込む）
+  if (m.name.enabled) {
+    const nm = el('div', { className: 'sprite' + (sameSel({ kind: 'game-name', ref: 0 }) ? ' selected' : '') });
+    nm.style.cssText = `left:${m.name.x}px; top:${m.name.y}px; white-space:nowrap; line-height:1.2;`
+      + `color:${cssColor(m.name.color, '#fff')}; font-size:${m.name.size}px; font-weight:${m.name.bold ? 700 : 400};`;
+    nm.textContent = 'キャラ名';
+    const nmOpts = { selKey: { kind: 'game-name', ref: 0 }, onMove: (x, y) => { m.name.x = x; m.name.y = y; } };
+    nm.addEventListener('pointerdown', (e) => startDrag(e, nmOpts, nm));
+    stage.append(nm);
+  }
+
+  // ロールボタン（[button role=…]）— title のボタンと同じく自由配置
+  m.roleButtons.forEach((b, i) => {
+    stage.append(makeSprite({
+      url: imgURL(b.graphic, imageBase), x: b.x, y: b.y, label: b.role,
+      selKey: { kind: 'game-role', ref: i },
+      onMove: (x, y) => { b.x = x; b.y = y; },
+    }));
+  });
+
+  // 内蔵メニューボタン — 位置は Config.tjs 由来で編集不可（ゴースト表示）
+  const mb = menuButtonPos();
+  const ghost = makeSprite({ url: imgURL('button_menu.png', SYS_BASE), x: mb.x, y: mb.y, label: 'menu' });
+  ghost.style.opacity = m.menuButton === 'hide' ? '.25' : '.85';
+  ghost.title = `内蔵メニューボタン（${mb.fromConfig ? 'Config.tjs の configLeft/configTop' : '既定: 画面右下 −70px'}）`
+    + ' — 位置はここでは動かせません' + (m.menuButton === 'hide' ? ' / このファイルでは非表示' : '');
+  stage.append(ghost);
 }
 
 // PoC: the engine's menu.html system screen. Unlike the .ks screens, layout is
@@ -1055,6 +1165,168 @@ function renderConfigPanel(host) {
   host.append(el('div', { className: 'hint', textContent: 'skip/back はキャンバス上でドラッグ移動も可。グリッド44個は上記スライダーで一括再配置。ON/OFF スライダーは選択状態(c_set.png)のプレビューで、書き出しには影響しません。' }));
 }
 
+// game(本編) パネル (DESIGN §8.5)。数値/テキストの入力は renderStageOnly()
+// （キャンバス+プレビューのみ）で反映し、インスペクターを作り直さない = 入力中に
+// フォーカスが飛ばない。構造が変わる操作（ロールボタンの増減・並べ替え、
+// 名前欄の ON/OFF）だけ full render()。
+function renderGamePanel(host) {
+  const m = state.models.game;
+  host.append(el('h2', { textContent: 'game (本編のデフォルト画面)' }));
+  const f = el('div', { className: 'fields' });
+  const live = () => renderStageOnly();
+  const addNum = (label, obj, prop) => {
+    const lab = el('label', { textContent: label, className: 'scrub' });
+    const inp = el('input', { type: 'number', value: obj[prop] });
+    const tag = newGesture('field');
+    inp.addEventListener('input', () => { mutate(() => { obj[prop] = parseInt(inp.value || '0', 10) || 0; }, tag); live(); });
+    makeScrubbable(inp, [lab, inp], obj, prop, null);
+    f.append(lab, inp);
+  };
+  const addText = (label, obj, prop, ph = '') => {
+    const inp = el('input', { type: 'text', value: obj[prop], placeholder: ph });
+    const tag = newGesture('field');
+    inp.addEventListener('input', () => { mutate(() => { obj[prop] = inp.value; }, tag); live(); renderTray(); });
+    f.append(el('label', { textContent: label }), inp);
+  };
+  const addBool = (label, obj, prop) => {
+    const inp = el('input', { type: 'checkbox', checked: !!obj[prop], style: 'width:auto' });
+    inp.addEventListener('change', () => { mutate(() => { obj[prop] = inp.checked; }); render(); });
+    f.append(el('label', { textContent: label }), inp);
+  };
+
+  addText('背景 storage', m, 'bg', 'room.jpg');
+  addNum('背景 time', m, 'bgTime');
+  const msg = m.message;
+  addNum('窓 left', msg, 'left'); addNum('窓 top', msg, 'top');
+  addNum('窓 width', msg, 'width'); addNum('窓 height', msg, 'height');
+  addNum('余白 上', msg, 'marginT'); addNum('余白 左', msg, 'marginL');
+  addNum('余白 右', msg, 'marginR'); addNum('余白 下', msg, 'marginB');
+  addText('枠画像 frame', msg, 'frame', 'frame.png（data/image/）');
+  addText('背景色 color', msg, 'color', '0x000000（frame と排他）');
+  addText('不透明度 opacity', msg, 'opacity', '0–255（空=Config.tjs 既定）');
+  addBool('窓を表示', msg, 'visible');
+  addBool('名前欄を出す', m.name, 'enabled');
+  if (m.name.enabled) {
+    addNum('名前 x', m.name, 'x'); addNum('名前 y', m.name, 'y');
+    addText('名前 color', m.name, 'color', 'white');
+    addNum('名前 size', m.name, 'size');
+    addBool('名前 bold', m.name, 'bold');
+  }
+  const mbSel = el('select');
+  for (const [v, t] of [['show', '表示 (@showmenubutton)'], ['hide', '非表示 (@hidemenubutton)']])
+    mbSel.append(el('option', { value: v, textContent: t, selected: m.menuButton === v }));
+  mbSel.addEventListener('change', () => { mutate(() => { m.menuButton = mbSel.value; }); render(); });
+  f.append(el('label', { textContent: '内蔵メニューボタン' }), mbSel);
+  host.append(f);
+  host.append(renderSceneImport());
+  host.append(renderRoleButtonList(m));
+  host.append(el('div', { className: 'hint', textContent:
+    '出力先は data/scenario/gamescreen.ks（ツール専有の新規ファイル）。本編シナリオの好きな位置に @call storage="gamescreen.ks" と書いて呼び出してください。'
+    + ' 呼んだ時点の状態を設定するファイルなので、以降に自分で書いた [position] などはそのまま効きます。'
+    + ' 内蔵メニューボタンの位置は data/system/Config.tjs の configLeft/configTop 依存で、ここからは変更しません（自由配置したいならロールボタンを使ってください）。' }));
+}
+
+// 取り込み候補 = 開いたプロジェクトの data/scenario/*.ks のうち、ツールが所有して
+// いないファイル（＝ユーザーの物語シナリオ）。所有ファイルから取り込んでも意味が
+// ないので除外する。
+function storyScenarioPaths() {
+  if (!state.proj) return [];
+  const owned = new Set(Object.values(SCREENS).map((s) => s.path));
+  return [...state.proj.texts.keys()]
+    .filter((p) => p.startsWith(scenarioBase + '/') && p.endsWith('.ks') && !owned.has(p))
+    .sort();
+}
+
+// 既存シーンからの片方向取り込み（DESIGN §8.5 / todo #11 ③）。読むだけで、
+// 取り込み元は絶対に書き戻さない — 出力は常に自分の gamescreen.ks。取り込めなかった
+// もの（以降の [position] 再配置など）は警告パネルに出す。
+function renderSceneImport() {
+  const box = el('div');
+  box.append(el('h2', { textContent: '既存シーンから取り込み' }));
+  const paths = storyScenarioPaths();
+  if (!paths.length) {
+    box.append(el('div', { className: 'hint', textContent: state.proj
+      ? 'data/scenario/ に取り込めるシナリオ (.ks) が見つかりません。'
+      : 'プロジェクトを開くと、既存シナリオ（scene1.ks など）の背景・メッセージウィンドウ設定を読み込めます。取り込み元は書き換えません。' }));
+    return box;
+  }
+  const row = el('div', { className: 'addAsset' });
+  const sel = el('select', { style: 'flex:1;min-width:0' });
+  for (const p of paths) sel.append(el('option', { value: p, textContent: p.replace(scenarioBase + '/', ''), selected: p.endsWith('/scene1.ks') }));
+  const btn = el('button', { textContent: '取り込み' });
+  btn.addEventListener('click', () => {
+    const text = state.proj.text(sel.value);
+    if (text == null) { setStatus('取り込み失敗: ファイルを読めません'); return; }
+    const report = [];
+    const imported = importGameScreenFromScenario(text, report);
+    mutate(() => { state.models.game = imported; });   // 編集なので Undo 可能
+    state.selected = null;
+    state.reports.game = [`${sel.value} から取り込みました`, ...report];
+    renderWarnings();
+    render();
+    setStatus(`${sel.value} から取り込みました（このファイルは書き換えません）`);
+  });
+  row.append(sel, btn);
+  box.append(row);
+  box.append(el('div', { className: 'hint', textContent: '選んだシナリオの「最初のウィンドウ設定」（[bg] / [position] / 名前欄 / ロールボタン）を読み込みます。取り込み元は読むだけで、書き戻しは常に gamescreen.ks に対して行います。取り込めなかった内容は上の警告パネルに出ます。' }));
+  return box;
+}
+
+// ロールボタン一覧（[button role=…]）。title のボタンと同型で、x/y はキャンバス
+// ドラッグでも動く。role はエンジンの switch(pm.role) にある値のみ（捏造しない）。
+function renderRoleButtonList(m) {
+  const box = el('div');
+  box.append(el('h2', { textContent: `ロールボタン (${m.roleButtons.length})` }));
+  box.append(el('div', { className: 'hint', textContent: 'セーブ/ロード/オート等の機能ボタン。graphic は data/image/ 基準。sleepgame のみ storage（config.ks）を持ちます。' }));
+  const list = el('div', { className: 'fields' });
+  list.style.gridTemplateColumns = '1fr auto';
+  m.roleButtons.forEach((b, i) => {
+    const row = el('div', { style: 'display:flex;align-items:center;gap:4px;grid-column:1 / span 2;flex-wrap:wrap' });
+    row.append(el('span', { textContent: String(i + 1), style: 'min-width:2ch;color:var(--muted);text-align:right' }));
+    const roleSel = el('select', { style: 'width:11ch' });
+    for (const r of ROLE_BUTTON_ROLES) roleSel.append(el('option', { value: r, textContent: r, selected: b.role === r }));
+    roleSel.addEventListener('change', () => { mutate(() => { b.role = roleSel.value; }); render(); });
+    row.append(roleSel);
+    const gInp = el('input', { type: 'text', value: b.graphic, placeholder: 'button/save.png', style: 'flex:1;min-width:12ch' });
+    const gTag = newGesture('field');
+    gInp.addEventListener('input', () => { mutate(() => { b.graphic = gInp.value; }, gTag); renderStageOnly(); renderTray(); });
+    row.append(gInp);
+    const eInp = el('input', { type: 'text', value: b.enterimg, placeholder: 'enterimg', style: 'flex:1;min-width:10ch' });
+    const eTag = newGesture('field');
+    eInp.addEventListener('input', () => { mutate(() => { b.enterimg = eInp.value; }, eTag); renderStageOnly(); renderTray(); });
+    row.append(eInp);
+    if (b.role === 'sleepgame') {
+      const sInp = el('input', { type: 'text', value: b.storage, placeholder: 'config.ks', style: 'width:10ch' });
+      const sTag = newGesture('field');
+      sInp.addEventListener('input', () => { mutate(() => { b.storage = sInp.value; }, sTag); renderStageOnly(); });
+      row.append(sInp);
+    }
+    const btn = (txt, title, fn, disabled) => {
+      const e = el('button', { textContent: txt, title, disabled: !!disabled, style: 'padding:2px 6px' });
+      e.addEventListener('click', fn); return e;
+    };
+    row.append(btn('↑', '上へ', () => { mutate(() => { [m.roleButtons[i - 1], m.roleButtons[i]] = [m.roleButtons[i], m.roleButtons[i - 1]]; }); render(); }, i === 0));
+    row.append(btn('↓', '下へ', () => { mutate(() => { [m.roleButtons[i + 1], m.roleButtons[i]] = [m.roleButtons[i], m.roleButtons[i + 1]]; }); render(); }, i === m.roleButtons.length - 1));
+    row.append(btn('✕', '削除', () => { mutate(() => { m.roleButtons.splice(i, 1); state.selected = null; }); render(); }));
+    list.append(row);
+  });
+  box.append(list);
+  const add = el('button', { textContent: '＋ロールボタン追加', style: 'margin:6px 12px' });
+  // 追加分は直前のボタンの右隣に置く（stock scene1.ks の並びも 100px 間隔）。
+  // 同じ座標に積むと重なって選択できないため。
+  add.addEventListener('click', () => {
+    mutate(() => {
+      const b = defaultRoleButton();
+      const last = m.roleButtons[m.roleButtons.length - 1];
+      if (last) { b.x = last.x + 100; b.y = last.y; }
+      m.roleButtons.push(b);
+    });
+    render();
+  });
+  box.append(add);
+  return box;
+}
+
 // PoC menu(system) parametric panel. Live-typed fields call renderStageOnly()
 // (canvas + preview only) so the input keeps focus, same as the config panel.
 function renderMenuPanel(host) {
@@ -1257,12 +1529,16 @@ function showDiff(files, { confirm = false } = {}) {
   });
 }
 
+// 生成テキスト（.ks / .html）の本数。画面が増減しても文言がずれないよう数える。
+const textFileCount = (files) => Object.values(files).filter((d) => typeof d === 'string').length;
+
 $('#btnZip').addEventListener('click', async () => {
   try {
-    const blob = makeZip(await exportFiles());
+    const files = await exportFiles();
+    const blob = makeZip(files);
     const a = el('a', { href: URL.createObjectURL(blob), download: 'tyrano-ui-export.zip' });
     document.body.append(a); a.click(); a.remove();
-    setStatus(`ZIP書き出し完了（.ks 4本 + 差し替え画像 ${state.assets.size} 点）`);
+    setStatus(`ZIP書き出し完了（生成ファイル ${textFileCount(files)} 本 + 差し替え画像 ${state.assets.size} 点）`);
   } catch (e) { setStatus('ZIP書き出し失敗: ' + e.message); }
 });
 
@@ -1293,7 +1569,7 @@ $('#btnWrite').addEventListener('click', async () => {
     await writeFiles(state.proj, files);
     // 書いた内容を「開いた時点の原文」として取り込む — 以後の差分がディスク実体と一致する。
     for (const [p, d] of Object.entries(files)) if (typeof d === 'string') state.proj.texts.set(p, d);
-    setStatus(`書き戻し完了: .ks 4本 + 画像 ${state.assets.size} 点 ✓`);
+    setStatus(`書き戻し完了: 生成ファイル ${textFileCount(files)} 本 + 画像 ${state.assets.size} 点 ✓`);
   } catch (e) { setStatus('書き戻し失敗: ' + e.message); }
 });
 

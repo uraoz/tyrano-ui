@@ -1,0 +1,25 @@
+{
+  "_comment": "GameScreenModel (DESIGN §8.5). Defaults reproduce the stock scene1.ks ADV window; the two role buttons use stock art (data/image/button/). frame/color/opacity empty = the engine's Config.tjs values apply, and the harness then skips those checks.",
+  "bg": "room.jpg",
+  "bgTime": 100,
+  "message": {
+    "left": 160,
+    "top": 500,
+    "width": 1000,
+    "height": 200,
+    "frame": "",
+    "color": "",
+    "opacity": "",
+    "marginL": 50,
+    "marginT": 45,
+    "marginR": 70,
+    "marginB": 60,
+    "visible": true
+  },
+  "name": { "enabled": true, "x": 180, "y": 510, "color": "white", "size": 28, "bold": true },
+  "menuButton": "show",
+  "roleButtons": [
+    { "role": "save", "storage": "", "graphic": "button/save.png", "enterimg": "button/save2.png", "x": 240, "y": 690 },
+    { "role": "auto", "storage": "", "graphic": "button/auto.png", "enterimg": "button/auto2.png", "x": 440, "y": 690 }
+  ]
+}

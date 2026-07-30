@@ -245,6 +245,88 @@ export function emitReplay(m) {
   ].join('\n');
 }
 
+// ---- gamescreen.ks (DESIGN §8.5) — the in-game default view --------------
+// A NEW tool-owned file, not one of the stock four: the stock writes these tags
+// into scene1.ks, the user's STORY file, which must never be regenerated. Full
+// regen like title.ks. The file is `@call`ed from the user's scenario, so it ends
+// with [return] (same shape as the stock tyrano.ks).
+
+const GAME_NAME_AREA = 'chara_name_area';   // the [ptext] name [chara_config] declares
+
+export function emitGameScreen(m) {
+  const msg = m.message;
+  const out = [
+    ';=========================================',
+    '; ゲーム画面（背景 / メッセージウィンドウ / メニューボタン）',
+    '; このファイルは TyranoScript UI Designer が全体を再生成します。',
+    '; 直接編集した内容は書き戻しで失われます。',
+    ';',
+    '; 使い方: 本編シナリオから  @call storage="gamescreen.ks"',
+    ';=========================================',
+    '',
+  ];
+
+  if (m.bg) {
+    out.push(';背景', `[bg storage="${m.bg}" time=${m.bgTime}]`, '');
+  }
+
+  // ① geometry + visibility, ② text area (margins) + frame/color/opacity.
+  // Two tags, mirroring the stock scene1.ks idiom.
+  out.push(
+    ';メッセージウィンドウの位置とサイズ',
+    `[position layer="message0" page=fore left=${msg.left} top=${msg.top} width=${msg.width} height=${msg.height} visible=${msg.visible ? 'true' : 'false'}]`,
+    '',
+  );
+  const deco = [];
+  // frame と color はエンジン側で排他(frame は background-image、color は
+  // background-color を立てて互いを消す)。opacity はどちらとも併用可(stock
+  // scene1.ks:225 が frame + opacity)。空文字 = 出力しない = Config.tjs の既定値。
+  if (msg.frame) deco.push(`frame="${msg.frame}"`);
+  else if (msg.color) deco.push(`color="${msg.color}"`);
+  if (msg.opacity !== '') deco.push(`opacity=${msg.opacity}`);
+  out.push(
+    ';文字が表示される領域（余白）' + (deco.length ? 'と枠' : ''),
+    `[position layer="message0" page=fore margint=${msg.marginT} marginl=${msg.marginL} marginr=${msg.marginR} marginb=${msg.marginB}${deco.length ? ' ' + deco.join(' ') : ''}]`,
+    '',
+    `@layopt layer=message0 visible=${msg.visible ? 'true' : 'false'}`,
+    '',
+  );
+
+  if (m.name.enabled) {
+    // overwrite="true" は stock からの意図的な逸脱: このファイルはシーンごとに
+    // 何度も @call されうるので、これが無いと呼ぶたび名前欄が増殖する。
+    // [ptext] の正規パラメータなのでロジックの捏造ではない (DESIGN §8.5)。
+    out.push(
+      ';キャラクター名の表示領域',
+      `[ptext name="${GAME_NAME_AREA}" layer="message0" x=${m.name.x} y=${m.name.y} color="${m.name.color}" size=${m.name.size} bold="${m.name.bold ? 'true' : 'false'}" overwrite="true"]`,
+      `[chara_config ptext="${GAME_NAME_AREA}"]`,
+      '',
+    );
+  }
+
+  out.push(
+    ';メニューボタン（右下の内蔵ボタン。位置は data/system/Config.tjs の configLeft/configTop）',
+    m.menuButton === 'hide' ? '@hidemenubutton' : '@showmenubutton',
+    '',
+  );
+
+  if (m.roleButtons.length) {
+    out.push(';ロールボタン');
+    for (const b of m.roleButtons) {
+      const parts = [`[button name="role_button" role="${b.role}"`];
+      if (b.role === 'sleepgame' && b.storage) parts.push(`storage="${b.storage}"`);
+      parts.push(`graphic="${b.graphic}"`);
+      if (b.enterimg) parts.push(`enterimg="${b.enterimg}"`);
+      parts.push(`x=${b.x} y=${b.y}]`);
+      out.push(parts.join(' '));
+    }
+    out.push('');
+  }
+
+  out.push('[return]', '');
+  return out.join('\n');
+}
+
 // ---- config.ks (DESIGN §3.5) — template regen ----------------------------
 
 export function emitConfig(m, template) {

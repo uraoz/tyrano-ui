@@ -12,6 +12,7 @@
 // Usage:
 //   node verify.mjs --screen=config [--model=models/config.default.json]
 //   node verify.mjs --screen=title  [--model=models/title.default.json]
+//   node verify.mjs --screen=game   [--model=models/game.default.json]
 //   node verify.mjs --screen=all
 // Options:
 //   --root=<dir>     TyranoScript project root (default: ../../tyranoscript_v603b)
@@ -26,6 +27,12 @@ import { readFile } from 'node:fs/promises';
 import { createReadStream, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+// The game screen (DESIGN §8.5) has no stock file: the tool OWNS
+// data/scenario/gamescreen.ks and a stock project simply doesn't have one. Rather
+// than write into the vendored runtime (which must stay pristine), the harness
+// emits it from the model and serves it from memory — see VIRTUAL below.
+import { emitGameScreen } from '../../app/src/emit.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -95,6 +102,20 @@ function buildTitleExpected(m) {
   return { storage: 'title.ks', controls: c, meta: {} };
 }
 
+// game(本編) — DESIGN §8.5. The message window is not an image but the engine's
+// own `.message_outer` inside the message0 layer, so it is resolved through the
+// engine API (`via`) instead of a document-level selector. Margins/menu-button/bg
+// are not positions, so they are checked separately (checkGameExtras).
+function buildGameExpected(m) {
+  const msg = m.message;
+  const c = [{ name: 'message window', via: 'message_outer', x: msg.left, y: msg.top, w: msg.width, h: msg.height }];
+  if (m.name.enabled) c.push({ name: 'name area', selector: '.chara_name_area', x: m.name.x, y: m.name.y });
+  m.roleButtons.forEach((b, i) => c.push({
+    name: `role ${i} (${b.role})`, selector: `img[src*="${b.graphic}"]`, x: b.x, y: b.y,
+  }));
+  return { storage: 'gamescreen.ks', controls: c, meta: { game: m } };
+}
+
 // ---- tiny static server ---------------------------------------------------
 const MIME = {
   '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
@@ -102,10 +123,22 @@ const MIME = {
   '.ks': 'text/plain', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.svg': 'image/svg+xml',
   '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf',
 };
+// In-memory files served ON TOP of the project tree. Used for tool-owned files a
+// stock project does not contain (gamescreen.ks): the verifier must not write into
+// the vendored runtime, and serving the emitted text directly also makes the
+// model→emit→render→assert loop airtight (what is rendered IS what emit produced).
+const VIRTUAL = new Map(); // url path -> text
+
 function startServer(root, port) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const url = decodeURIComponent(req.url.split('?')[0]);
+      if (VIRTUAL.has(url)) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.end(VIRTUAL.get(url));
+        return;
+      }
       let file = path.join(root, url === '/' ? '/index.html' : url);
       if (!file.startsWith(root)) { res.writeHead(403).end(); return; }
       if (!existsSync(file)) { res.writeHead(404).end('not found'); return; }
@@ -129,7 +162,33 @@ async function loadPlaywright() {
   }
 }
 
-async function gotoScreen(page, storage) {
+// Is the target screen actually rendered? Per-screen probe, evaluated in-page.
+// (Own function so gotoScreen and the game leg agree on "settled".)
+//
+// The game screen needs a stricter probe than "some element is positioned": the
+// engine pre-sets the message window from Config.tjs (ml/mt/mw/mh) at boot, so
+// `.message_outer` already has a `left` before our [position] tags run — reading
+// then yields the ENGINE's defaults and the leg fails for a bogus reason. So we
+// wait for the LAST effects of the emitted file instead: the menu-button toggle
+// (detected via a sentinel cleared before the jump — it fires even when the value
+// does not change) plus every ptext/role button the model declares.
+const SETTLED = ([s, kind, model]) => {
+  if (window.TYRANO?.kag?.stat?.current_scenario !== s) return false;
+  if (kind === 'game') {
+    if (window.TYRANO.kag.config.configVisible === null) return false; // toggle not reached yet
+    if (model.name.enabled && !document.querySelector('.chara_name_area')) return false;
+    return model.roleButtons.every((b) => {
+      const e = document.querySelector(`img[src*="${b.graphic}"]`);
+      return !!e && e.style.left !== '';
+    });
+  }
+  const probe = kind === 'config'
+    ? document.querySelector('.bgmvol_100')
+    : document.querySelector('img[src*="button_start.png"]');
+  return !!probe && probe.style && probe.style.left !== '';
+};
+
+async function gotoScreen(page, storage, kind = storage === 'config.ks' ? 'config' : 'title', model = null) {
   // Wait until the engine has booted AND settled idle at the title's [s] (its button
   // placed). Jumping before this is racy — the jump can land mid first.ks->title.ks
   // transition and get dropped.
@@ -142,36 +201,48 @@ async function gotoScreen(page, storage) {
     },
     { timeout: 20000 },
   );
+  if (kind === 'game') {
+    // Clear the flag [show/hidemenubutton] writes, so SETTLED can tell "the toggle
+    // ran" from "it happened to already hold that value" (see SETTLED).
+    await page.evaluate(() => { window.TYRANO.kag.config.configVisible = null; });
+  }
   if (storage !== 'title.ks') {
+    // jump, not call: gamescreen.ks ends with [return] (it is meant to be @call'ed
+    // from the user's scenario). Jumping runs its tags and the trailing [return]
+    // no-ops with no caller frame — same trick as ensureOverlays below.
     await page.evaluate((s) => window.TYRANO.kag.ftag.startTag('jump', { storage: s }), storage);
   }
-  // Wait until the target scenario is current AND its buttons are positioned.
-  await page.waitForFunction(
-    (s) => {
-      if (window.TYRANO?.kag?.stat?.current_scenario !== s) return false;
-      const probe = s === 'config.ks' ? document.querySelector('.bgmvol_100') : document.querySelector('img[src*="button_start.png"]');
-      return !!probe && probe.style && probe.style.left !== '';
-    },
-    storage,
-    { timeout: 20000 },
-  );
+  // Wait until the target scenario is current AND its controls are positioned.
+  await page.waitForFunction(SETTLED, [storage, kind, model], { timeout: 20000 });
 }
 
 async function readPositions(page, controls) {
   return page.evaluate((ctrls) => {
+    // `via` = resolve inside the message0 layer through the engine API (the message
+    // window is a layer-internal element, not addressable by a document selector).
+    const resolve = (c) => {
+      if (!c.via) return document.querySelector(c.selector);
+      const lay = window.TYRANO?.kag?.layer?.getLayer('message0', 'fore');
+      const found = lay && lay.find('.' + c.via);
+      return (found && found[0]) || null;
+    };
     return ctrls.map((c) => {
-      const el = document.querySelector(c.selector);
+      const el = resolve(c);
       if (!el) return { ...c, found: false };
       const left = parseFloat(el.style.left);
       const top = parseFloat(el.style.top);
-      const rect = el.getBoundingClientRect();
+      // Size in GAME px, not screen px: the engine scales #tyrano_base with a CSS
+      // transform to fit the window (ScreenRatio), so getBoundingClientRect() would
+      // report scWidth≠viewport projects at the wrong scale (a 2560-wide Config.tjs
+      // halves every size). offsetWidth/offsetHeight are layout px — transform
+      // independent — and match the coordinate space `left`/`top` are authored in.
       return {
         ...c,
         found: true,
         left: Number.isFinite(left) ? left : null,
         top: Number.isFinite(top) ? top : null,
-        rw: Math.round(rect.width),
-        rh: Math.round(rect.height),
+        rw: el.offsetWidth,
+        rh: el.offsetHeight,
       };
     });
   }, controls);
@@ -219,6 +290,59 @@ async function checkSelection(page) {
     out.push(r);
   }
   return out;
+}
+
+// game(本編) extras — the parts of the model that are NOT an x/y: the text-area
+// margins (the engine turns them into padding on .message_inner), the built-in
+// menu button's visibility (@show/hidemenubutton), and the background image.
+async function checkGameExtras(page, m) {
+  return page.evaluate((model) => {
+    const out = [];
+    const lay = window.TYRANO?.kag?.layer?.getLayer('message0', 'fore');
+    const inner = lay && lay.find('.message_inner')[0];
+    const px = (v) => Math.round(parseFloat(v) || 0);
+    if (!inner) out.push({ name: 'margins', ok: false, got: '.message_inner not found', exp: '' });
+    else {
+      const cs = getComputedStyle(inner);
+      const got = [px(cs.paddingTop), px(cs.paddingLeft), px(cs.paddingRight), px(cs.paddingBottom)];
+      const exp = [model.message.marginT, model.message.marginL, model.message.marginR, model.message.marginB];
+      out.push({ name: 'margins (T/L/R/B)', ok: got.every((v, i) => v === exp[i]), got: got.join('/'), exp: exp.join('/') });
+    }
+    const outer = lay && lay.find('.message_outer')[0];
+    if (model.message.frame && outer) {
+      const css = String(getComputedStyle(outer).backgroundImage || '');
+      out.push({ name: 'frame image', ok: css.includes(model.message.frame), got: css.slice(0, 60) || '(none)', exp: model.message.frame });
+    }
+    if (model.message.opacity !== '' && outer) {
+      // [position opacity] is 0–255; the engine divides by 255 ($.convertOpacity).
+      const got = parseFloat(getComputedStyle(outer).opacity);
+      const exp = Number(model.message.opacity) / 255;
+      out.push({ name: 'opacity', ok: Math.abs(got - exp) < 0.01, got: got.toFixed(3), exp: exp.toFixed(3) });
+    }
+    const btn = document.querySelector('.button_menu');
+    const shown = !!btn && getComputedStyle(btn).display !== 'none';
+    out.push({
+      name: 'menu button',
+      ok: shown === (model.menuButton === 'show'),
+      got: btn ? (shown ? 'visible' : 'hidden') : 'not found',
+      exp: model.menuButton === 'show' ? 'visible' : 'hidden',
+    });
+    if (model.bg) {
+      const base = window.TYRANO?.kag?.layer?.getLayer('base', 'fore');
+      const css = base ? String(base.css('background-image') || '') : '';
+      out.push({ name: 'background', ok: css.includes(model.bg), got: css.slice(0, 60) || '(none)', exp: model.bg });
+    }
+    return out;
+  }, m);
+}
+
+function reportExtras(results) {
+  const pass = results.filter((r) => r.ok).length;
+  console.log(`\n[game extras]  ${pass}/${results.length} non-positional properties match`);
+  console.log(results.map((r) => (r.ok
+    ? `  ✓ ${r.name.padEnd(18)} ${r.got}`
+    : `  ✗ ${r.name.padEnd(18)} got ${r.got}  exp ${r.exp}`)).join('\n'));
+  return pass === results.length;
 }
 
 function reportSelection(results) {
@@ -269,7 +393,7 @@ async function main() {
     process.exit(2);
   }
 
-  const screens = SCREEN === 'all' ? ['config', 'title'] : [SCREEN];
+  const screens = SCREEN === 'all' ? ['config', 'title', 'game'] : [SCREEN];
   const server = await startServer(ROOT, PORT);
   const base = `http://127.0.0.1:${PORT}/index.html`;
   const browser = await chromium.launch({ headless: !HEADED });
@@ -281,14 +405,22 @@ async function main() {
     for (const screen of screens) {
       const modelPath = path.resolve(HERE, args.model || `models/${screen}.default.json`);
       const model = JSON.parse(await readFile(modelPath, 'utf8'));
-      const expected = screen === 'config' ? buildConfigExpected(model) : buildTitleExpected(model);
+      const expected = screen === 'config' ? buildConfigExpected(model)
+        : screen === 'game' ? buildGameExpected(model)
+          : buildTitleExpected(model);
+
+      // The game screen's .ks is tool-owned and absent from a stock project: emit it
+      // from the model and serve it in memory (never write into the project tree).
+      if (screen === 'game') VIRTUAL.set('/data/scenario/gamescreen.ks', emitGameScreen(model));
 
       await page.goto(base, { waitUntil: 'domcontentloaded' });
-      await gotoScreen(page, expected.storage);
+      await gotoScreen(page, expected.storage, screen, screen === 'game' ? model : null);
       if (expected.meta.overlays) await ensureOverlays(page);
       const results = await readPositions(page, expected.controls);
       const ok = report(`${screen}  (model: ${path.relative(HERE, modelPath)})`, results, TOL);
       allOk = allOk && ok;
+
+      if (screen === 'game') allOk = reportExtras(await checkGameExtras(page, model)) && allOk;
 
       if (args.screenshot) {
         const out = path.join(HERE, `verify-${screen}.png`);

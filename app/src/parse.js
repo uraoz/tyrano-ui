@@ -15,7 +15,7 @@
 
 import {
   defaultTitleModel, defaultConfigModel, defaultCgModel, defaultReplayModel,
-  defaultMenuScreenModel, defaultSysScreenModel,
+  defaultMenuScreenModel, defaultSysScreenModel, defaultGameScreenModel,
 } from './models.js';
 
 // ---- primitive attribute scanning ----------------------------------------
@@ -305,6 +305,192 @@ function parseMenu(text, def, report) {
 
 export function parseCg(text, report) { return parseMenu(text, defaultCgModel(), report); }
 export function parseReplay(text, report) { return parseMenu(text, defaultReplayModel(), report); }
+
+// ---- gamescreen.ks (DESIGN §8.5) -----------------------------------------
+
+/** All `[tag ...]` occurrences of one tag name, as attr maps (in source order). */
+function findTags(text, name) {
+  const out = [];
+  const re = new RegExp(`\\[${name}\\b([^\\]]*)\\]`, 'g');
+  let m;
+  while ((m = re.exec(text)) !== null) out.push(parseAttrs(m[1]));
+  return out;
+}
+
+// 以下の3つは parseGameScreen（自ファイルの往復）と
+// importGameScreenFromScenario（物語ファイルからの片方向取り込み）で共有する。
+// 違いは「どのタグを拾うか」だけで、モデルへの詰め替え規則は同じ。
+
+/** マージ済み [position] 属性 → model.message。 */
+function messageFromAttrs(p, dm) {
+  return {
+    left: num(p.left, dm.left),
+    top: num(p.top, dm.top),
+    width: num(p.width, dm.width),
+    height: num(p.height, dm.height),
+    frame: p.frame ?? dm.frame,
+    // frame と color はエンジンで排他。両方あるファイルは frame が勝つので
+    // モデルもそちらに寄せる(呼び出し側が color の消失を警告する)。
+    color: p.frame && p.color ? '' : (p.color ?? dm.color),
+    opacity: p.opacity ?? dm.opacity,
+    marginL: num(p.marginl, dm.marginL),
+    marginT: num(p.margint, dm.marginT),
+    marginR: num(p.marginr, dm.marginR),
+    marginB: num(p.marginb, dm.marginB),
+    visible: p.visible !== 'false',
+  };
+}
+
+/** chara_name_area の [ptext] 属性 → model.name（無ければ enabled:false）。 */
+function nameFromTag(tag, dn) {
+  return tag
+    ? { enabled: true, x: num(tag.x, dn.x), y: num(tag.y, dn.y), color: tag.color ?? dn.color, size: num(tag.size, dn.size), bold: tag.bold === 'true' }
+    : { ...dn, enabled: false };
+}
+
+/** [button] 属性の配列 → model.roleButtons（role と graphic のあるものだけ）。 */
+function roleButtonsFrom(buttonAttrs) {
+  return buttonAttrs
+    .filter((a) => a.role !== undefined && a.graphic !== undefined)
+    .map((a) => ({
+      role: a.role,
+      storage: a.storage ?? '',
+      graphic: a.graphic,
+      enterimg: a.enterimg ?? '',
+      x: num(a.x, 0),
+      y: num(a.y, 0),
+    }));
+}
+
+/** 出現順の 'show'/'hide'（[showmenubutton] / @hidemenubutton の両形式）。 */
+function menuToggles(text) {
+  return [...text.matchAll(/(?:\[|@)(show|hide)menubutton\b/g)].map((mm) => mm[1]);
+}
+
+/**
+ * parseGameScreen — read back our own `data/scenario/gamescreen.ks`.
+ *
+ * This parses the TOOL-OWNED file only (round-trip). Pulling the same values out
+ * of a user's story scenario is a separate, one-way import (todo #11 ③) precisely
+ * because a story file must never be written back.
+ *
+ * The `[position]` tags are MERGED (later attr wins) — emit writes two of them
+ * (geometry, then margins+frame), and a merged read reproduces the model. More
+ * than two means hand-editing that a re-emit will collapse, so we warn.
+ */
+export function parseGameScreen(text, report) {
+  const def = defaultGameScreenModel();
+  try {
+    const miss = [];
+
+    const bgTag = findTags(text, 'bg')[0];
+    if (!bgTag) miss.push('背景 ([bg])');
+    const bg = bgTag?.storage ?? def.bg;
+    const bgTime = num(bgTag?.time, def.bgTime);
+
+    // [position] tags for the message layer (layer omitted = message0).
+    const posTags = findTags(text, 'position').filter((a) => a.layer === undefined || a.layer === 'message0');
+    if (posTags.length === 0) miss.push('メッセージウィンドウ ([position])');
+    if (posTags.length > 2)
+      warn(report, `[position] が ${posTags.length} 個 — 書き戻しで2つ（位置・サイズ / 余白と枠）に統合されます`);
+    const p = Object.assign({}, ...posTags);
+    const dm = def.message;
+    const message = messageFromAttrs(p, dm);
+    if (p.frame && p.color)
+      warn(report, 'メッセージウィンドウに frame と color が両方指定されています — エンジンでは frame が優先されるため color は書き戻しで消えます');
+
+    // 名前欄: [chara_config] が宣言する chara_name_area の [ptext]。
+    const ptexts = findTags(text, 'ptext');
+    const nameTag = ptexts.find((a) => a.name === 'chara_name_area');
+    const others = ptexts.length - (nameTag ? 1 : 0);
+    if (others > 0)
+      warn(report, `chara_name_area 以外の [ptext] が ${others} 個 — 書き戻しで消えます`);
+    const name = nameFromTag(nameTag, def.name);
+
+    // メニューボタン: 最後の [showmenubutton] / [hidemenubutton] が効く(@形式も同じ)。
+    const toggles = menuToggles(text);
+    if (toggles.length === 0) miss.push('メニューボタンの表示切替 ([showmenubutton])');
+    const menuButton = toggles.length ? toggles[toggles.length - 1] : def.menuButton;
+
+    // ロールボタン。role の無い [button] はこの画面のモデルに持てない = 消える。
+    const all = findButtons(text);
+    const roleButtons = roleButtonsFrom(all);
+    if (roleButtons.length < all.length)
+      warn(report, `role か graphic の無い [button] ${all.length - roleButtons.length} 個をスキップ — 書き戻しで消えます`);
+
+    if (miss.length) warn(report, `${miss.join(' / ')} が読めず、デフォルト値になります`);
+    return { bg, bgTime, message, name, menuButton, roleButtons };
+  } catch {
+    warn(report, 'gamescreen.ks の解析に失敗 — 画面全体がデフォルトに戻ります');
+    return def;
+  }
+}
+
+/**
+ * importGameScreenFromScenario — ONE-WAY import from a user's STORY scenario
+ * (todo #11 ③ / DESIGN §8.5). Pre-populates the game model from an existing
+ * `scene1.ks`-style file so the tool can reproduce a project's real look.
+ *
+ * The source file is READ ONLY — it is never written back. The tool's output is
+ * always its own `data/scenario/gamescreen.ks`; regenerating a story file would
+ * delete the game's text (DESIGN §7). Every warning here exists to make that
+ * split, and what the import could NOT carry over, visible to the user.
+ *
+ * "Initial setup" = the `[position]` tags from the top of the file up to (not
+ * including) the SECOND one that sets geometry (left/top/width/height). A story
+ * re-lays the window mid-scene — stock scene1.ks sets geometry at :16, margins at
+ * :19, then re-lays it at :180/:207/:224 for full-screen novel mode and back — so
+ * merging everything would blend unrelated states. The emitted file sets the state
+ * at the point it is `@call`ed; later `[position]` tags in the story still apply.
+ */
+export function importGameScreenFromScenario(text, report) {
+  const def = defaultGameScreenModel();
+  warn(report, '取り込み元のシナリオは書き換えません — 出力先は data/scenario/gamescreen.ks です');
+  try {
+    const bgTag = findTags(text, 'bg')[0];
+    if (!bgTag) warn(report, '[bg] が見つかりません — 背景はデフォルト値のままです');
+
+    // 先頭から「2つ目の geometry 指定」の手前までを初期設定として統合する。
+    const isGeo = (a) => a.left !== undefined || a.top !== undefined || a.width !== undefined || a.height !== undefined;
+    const posTags = findTags(text, 'position').filter((a) => a.layer === undefined || a.layer === 'message0');
+    const initial = [];
+    let geoSeen = 0;
+    for (const a of posTags) {
+      if (isGeo(a) && ++geoSeen > 1) break;
+      initial.push(a);
+    }
+    if (posTags.length === 0) warn(report, '[position layer=message0] が見つかりません — ウィンドウ設定はデフォルト値のままです');
+    else if (posTags.length > initial.length)
+      warn(report, `[position] が ${posTags.length} 個ありました。最初のウィンドウ設定 ${initial.length} 個だけを取り込みます（以降の再配置は取り込み元にそのまま残り、そちらが後勝ちで効きます）`);
+    const p = Object.assign({}, ...initial);
+    const message = messageFromAttrs(p, def.message);
+    if (p.frame && p.color)
+      warn(report, 'frame と color が両方指定されています — エンジンでは frame が優先されるため color は取り込みません');
+
+    const nameTag = findTags(text, 'ptext').find((a) => a.name === 'chara_name_area');
+    if (!nameTag) warn(report, 'chara_name_area の [ptext] が見つかりません — 名前欄はオフで取り込みます');
+    const name = nameFromTag(nameTag, def.name);
+
+    // 初期状態なので「最初の」トグルを採用（自ファイルの parse は最後を採る）。
+    const toggles = menuToggles(text);
+    if (toggles.length > 1)
+      warn(report, `[show/hidemenubutton] が ${toggles.length} 個ありました。最初の ${toggles[0]} を初期状態として取り込みます`);
+    const menuButton = toggles.length ? toggles[0] : def.menuButton;
+
+    const roleButtons = roleButtonsFrom(findButtons(text));
+    if (roleButtons.length)
+      warn(report, `ロールボタンを ${roleButtons.length} 個取り込みました — 取り込み元での出現位置に関係なく、gamescreen.ks を @call した時点でまとめて配置されます`);
+
+    return {
+      bg: bgTag?.storage ?? def.bg,
+      bgTime: num(bgTag?.time, def.bgTime),
+      message, name, menuButton, roleButtons,
+    };
+  } catch {
+    warn(report, '取り込みに失敗しました — モデルはデフォルト値のままです');
+    return def;
+  }
+}
 
 /**
  * parseMenuScreen (PoC) — read the layout surface back from menu.html. Only our

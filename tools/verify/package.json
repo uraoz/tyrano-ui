@@ -9,6 +9,7 @@
     "verify": "node verify.mjs --screen=all",
     "verify:config": "node verify.mjs --screen=config",
     "verify:title": "node verify.mjs --screen=title",
+    "verify:game": "node verify.mjs --screen=game",
     "verify:shot": "node verify.mjs --screen=all --screenshot",
     "postinstall": "playwright install chromium"
   },

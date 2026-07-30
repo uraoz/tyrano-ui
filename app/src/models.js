@@ -146,6 +146,66 @@ export const defaultSaveScreenModel = () => defaultSysScreenModel('save');
 export const defaultLoadScreenModel = () => defaultSysScreenModel('load');
 export const defaultBacklogScreenModel = () => defaultSysScreenModel('backlog');
 
+/**
+ * GameScreenModel — the in-game default view: background + message window +
+ * menu button (docs/DESIGN.md §8.5).
+ *
+ * Unlike the other screens this one has NO stock file of its own: the stock puts
+ * these tags in `scene1.ks`, which is the user's STORY file and must never be
+ * regenerated. We emit a NEW tool-owned `data/scenario/gamescreen.ks` that the
+ * user `@call`s from their scenario (the stock `@call storage="tyrano.ks"` +
+ * `[return]` idiom), so the tool only ever READS story files.
+ *
+ * Defaults reproduce the stock ADV window (scene1.ks:10,16-19,23,26-29):
+ *   [bg storage="room.jpg" time=100]
+ *   [position layer=message0 left=160 top=500 width=1000 height=200 visible=true]
+ *   [position layer=message0 margint=45 marginl=50 marginr=70 marginb=60]
+ *   [ptext name="chara_name_area" color=white size=28 bold=true x=180 y=510]
+ * `frame`/`color`/`opacity` default to '' = not emitted, i.e. the engine's own
+ * defaults from Config.tjs (`frameColor`/`frameOpacity`) apply. They are kept as
+ * STRINGS (not numbers) because they are emitted verbatim into the tag and may be
+ * `0xRRGGBB` / '' — the model stays type-stable across parse and edit.
+ *
+ * `frame` and `color` are mutually exclusive in the engine (a frame image sets
+ * background-image and clears background-color, and vice versa); `opacity`
+ * applies to either (stock scene1.ks:225 uses frame + opacity together).
+ *
+ * `menuButton` is the built-in `.button_menu` (engine-layer): only its visibility
+ * is scriptable (`[showmenubutton]`/`[hidemenubutton]`) — its POSITION lives in
+ * Config.tjs (`configLeft`/`configTop`) which we never write, so it is not in the
+ * model. Freely-placeable controls are `roleButtons` (`[button role=…]`).
+ */
+/** One `[button role=…]` entry of a GameScreenModel (kept shape-stable: no undefined). */
+export function defaultRoleButton() {
+  return { role: 'save', storage: '', graphic: 'button/save.png', enterimg: 'button/save2.png', x: 40, y: 690 };
+}
+
+/**
+ * The engine's built-in `role` values, verbatim from the `switch(pm.role)` in
+ * kag.tag.js's button tag. Do NOT invent roles — an unknown role silently does
+ * nothing. `sleepgame` is the one that carries a `storage` (stock: config.ks).
+ */
+export const ROLE_BUTTON_ROLES = [
+  'save', 'load', 'quicksave', 'quickload', 'auto', 'skip',
+  'backlog', 'fullscreen', 'window', 'menu', 'title', 'sleepgame',
+];
+
+export function defaultGameScreenModel() {
+  return {
+    bg: 'room.jpg',
+    bgTime: 100,
+    message: {
+      left: 160, top: 500, width: 1000, height: 200,
+      frame: '', color: '', opacity: '',
+      marginL: 50, marginT: 45, marginR: 70, marginB: 60,
+      visible: true,
+    },
+    name: { enabled: true, x: 180, y: 510, color: 'white', size: 28, bold: true },
+    menuButton: 'show',   // 'show' | 'hide'
+    roleButtons: [],      // [{ role, storage, graphic, enterimg, x, y }]
+  };
+}
+
 /** Compute the 11-entry config_x array: [muteX, startX, startX+gap, … startX+9*gap]. */
 export function computeConfigX(m) {
   const cx = [m.muteX];

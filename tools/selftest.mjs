@@ -10,9 +10,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
-import { defaultTitleModel, defaultCgModel, defaultReplayModel, defaultConfigModel, defaultMenuScreenModel, defaultSysScreenModel, computeConfigX } from '../app/src/models.js';
-import { emitTitle, emitConfig, emitCg, emitReplay, emitSysScreen } from '../app/src/emit.js';
-import { parseTitle, parseConfig, parseCg, parseReplay, parseSysScreen } from '../app/src/parse.js';
+import { defaultTitleModel, defaultCgModel, defaultReplayModel, defaultConfigModel, defaultMenuScreenModel, defaultSysScreenModel, defaultGameScreenModel, computeConfigX } from '../app/src/models.js';
+import { emitTitle, emitConfig, emitCg, emitReplay, emitSysScreen, emitGameScreen } from '../app/src/emit.js';
+import { parseTitle, parseConfig, parseCg, parseReplay, parseSysScreen, parseGameScreen, importGameScreenFromScenario } from '../app/src/parse.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..', 'tyranoscript_v603b');
@@ -105,6 +105,91 @@ async function main() {
   const nameless = emitReplay({ ...rp, cells: [{ graphic: 'a.jpg' }] });
   ok(rep(parseReplay, nameless).some((w) => w.includes('name')), 'report: replay cell without name= warns');
 
+  // --- gamescreen (DESIGN §8.5): the tool-owned in-game screen -------------
+  // It has no stock file of its own (stock writes these tags into scene1.ks, the
+  // user's STORY file, which we never regenerate). So the checks are: (a) the
+  // defaults really do reproduce the stock scene1.ks values — scanned here by an
+  // INDEPENDENT regex, the §8.2 guard against a default-matching field being
+  // silently dropped; (b) emit->parse round-trips, including non-default state.
+  const scene1 = await read('scene1.ks');
+  const gd = defaultGameScreenModel();
+  const firstBg = /\[bg\s+storage="([^"]+)"\s+time="?(\d+)/.exec(scene1);
+  ok(firstBg && firstBg[1] === gd.bg && Number(firstBg[2]) === gd.bgTime,
+    `gamescreen: default bg matches stock scene1.ks ([bg ${firstBg?.[1]} time=${firstBg?.[2]}])`);
+  const geoTag = /\[position layer="message0" left=(\d+) top=(\d+) width=(\d+) height=(\d+)[^\]]*\]/.exec(scene1);
+  ok(geoTag && Number(geoTag[1]) === gd.message.left && Number(geoTag[2]) === gd.message.top
+    && Number(geoTag[3]) === gd.message.width && Number(geoTag[4]) === gd.message.height,
+    `gamescreen: default window geometry matches stock (${geoTag?.slice(1, 5).join('/')})`);
+  const marTag = /\[position layer=message0 page=fore margint="(\d+)" marginl="(\d+)" marginr="(\d+)" marginb="(\d+)"\]/.exec(scene1);
+  ok(marTag && Number(marTag[1]) === gd.message.marginT && Number(marTag[2]) === gd.message.marginL
+    && Number(marTag[3]) === gd.message.marginR && Number(marTag[4]) === gd.message.marginB,
+    `gamescreen: default margins match stock (${marTag?.slice(1, 5).join('/')})`);
+  const ptTag = /\[ptext name="chara_name_area"[^\]]*color="(\w+)" size=(\d+) bold=(\w+) x=(\d+) y=(\d+)\]/.exec(scene1);
+  ok(ptTag && ptTag[1] === gd.name.color && Number(ptTag[2]) === gd.name.size && (ptTag[3] === 'true') === gd.name.bold
+    && Number(ptTag[4]) === gd.name.x && Number(ptTag[5]) === gd.name.y,
+    `gamescreen: default name area matches stock (${ptTag?.slice(1, 6).join('/')})`);
+
+  const g0 = emitGameScreen(gd);
+  ok(g0.charCodeAt(0) !== 0xFEFF && !/\{\{\w+\}\}/.test(g0), 'gamescreen: no BOM / no placeholders');
+  ok(/\[return\]\s*$/.test(g0) && g0.includes('@call storage="gamescreen.ks"'),
+    'gamescreen: ends with [return] and documents the @call idiom');
+  ok(g0.includes('overwrite="true"'), 'gamescreen: [ptext] is idempotent (overwrite="true")');
+  ok(!/\[bg [^\]]*\]/.test(g0.split(';背景')[0]), 'gamescreen: header comment precedes the tags');
+  ok(isDeepStrictEqual(parseGameScreen(g0), gd), 'gamescreen: default emit->parse round-trip is exact');
+
+  // non-default: frame+opacity, hidden name area, role buttons, hidden menu button
+  const g1 = defaultGameScreenModel();
+  g1.bg = 'rouka.jpg'; g1.bgTime = 300;
+  g1.message = { ...g1.message, left: 0, top: 510, width: 1280, height: 210, frame: 'frame.png', opacity: '230', marginL: 100, marginR: 100 };
+  g1.name.enabled = false;
+  g1.menuButton = 'hide';
+  g1.roleButtons = [
+    { role: 'save', storage: '', graphic: 'button/save.png', enterimg: 'button/save2.png', x: 240, y: 690 },
+    { role: 'sleepgame', storage: 'config.ks', graphic: 'button/sleep.png', enterimg: '', x: 840, y: 690 },
+  ];
+  const g1out = emitGameScreen(g1);
+  ok(g1out.includes('frame="frame.png"') && g1out.includes('opacity=230'), 'gamescreen: frame+opacity emitted together');
+  ok(!g1out.includes('chara_name_area') && g1out.includes('@hidemenubutton'), 'gamescreen: name area off / menu button hidden');
+  ok(g1out.includes('role="sleepgame" storage="config.ks"'), 'gamescreen: sleepgame role carries storage');
+  ok(isDeepStrictEqual(parseGameScreen(g1out), g1), 'gamescreen: non-default emit->parse round-trip is exact');
+
+  // report: our own emit parses clean; hand-edits that a re-emit would drop warn
+  ok(rep(parseGameScreen, g0).length === 0, 'report: emitted gamescreen.ks parses clean');
+  ok(rep(parseGameScreen, g0 + '\n[position layer="message0" top=100]\n').some((w) => w.includes('統合')),
+    'report: a 3rd [position] warns of merging');
+  ok(rep(parseGameScreen, g0 + '\n[button graphic="a.png" target="*x" x=0 y=0]\n').some((w) => w.includes('スキップ')),
+    'report: a non-role [button] warns it will be dropped');
+  ok(rep(parseGameScreen, '').length > 0, 'report: empty gamescreen.ks warns (falls back to defaults)');
+
+  // --- one-way import from a STORY scenario (DESIGN §8.5 / todo #11 ③) ------
+  // Pins the stock scene1.ks's REAL values (§8.2 guard) AND the "initial setup
+  // only" rule: scene1 sets geometry at :16, margins at :19, then re-lays the
+  // window at :180/:207/:224 — the import must stop before the re-layout, so the
+  // frame.png window (:225) must NOT leak in.
+  const imp = importGameScreenFromScenario(scene1);
+  ok(imp.bg === 'room.jpg' && imp.bgTime === 100, `import: bg from stock (${imp.bg}/${imp.bgTime})`);
+  ok(imp.message.left === 160 && imp.message.top === 500 && imp.message.width === 1000 && imp.message.height === 200,
+    `import: initial window geometry (${imp.message.left}/${imp.message.top}/${imp.message.width}/${imp.message.height})`);
+  ok(imp.message.marginT === 45 && imp.message.marginL === 50 && imp.message.marginR === 70 && imp.message.marginB === 60,
+    'import: margins merged from the 2nd [position]');
+  ok(imp.message.frame === '' && imp.message.opacity === '',
+    `import: mid-story re-layout NOT merged (frame="${imp.message.frame}" opacity="${imp.message.opacity}")`);
+  ok(imp.name.enabled && imp.name.x === 180 && imp.name.y === 510 && imp.name.color === 'white' && imp.name.size === 28 && imp.name.bold,
+    'import: chara_name_area [ptext] read');
+  ok(imp.menuButton === 'show', `import: first menu-button toggle wins (${imp.menuButton})`);
+  ok(imp.roleButtons.length === 12 && imp.roleButtons[0].role === 'quicksave' && imp.roleButtons[0].x === 40,
+    `import: 12 role buttons from stock (got ${imp.roleButtons.length}, first=${imp.roleButtons[0]?.role})`);
+  const sleep = imp.roleButtons.find((b) => b.role === 'sleepgame');
+  ok(sleep && sleep.storage === 'config.ks', 'import: sleepgame role keeps its storage');
+  ok(isDeepStrictEqual(parseGameScreen(emitGameScreen(imp)), imp), 'import: imported model survives emit->parse');
+
+  const impRep = rep(importGameScreenFromScenario, scene1);
+  ok(impRep.some((w) => w.includes('書き換えません')), 'import report: says the source file is never written');
+  ok(impRep.some((w) => w.includes('[position]') && w.includes('取り込み')), 'import report: warns the later [position] tags are left behind');
+  ok(impRep.some((w) => w.includes('ロールボタンを 12 個')), 'import report: reports the role buttons taken');
+  ok(rep(importGameScreenFromScenario, '[s]').some((w) => w.includes('[position layer=message0] が見つかりません')),
+    'import report: a scenario with no window setup warns');
+
   // --- model invariant (CLAUDE.md「Model invariants」/ todo #3): models are pure
   // JSON — a JSON round-trip must be lossless (no functions / undefined fields /
   // class instances / DOM refs; runtime state like the selection preview lives
@@ -113,6 +198,7 @@ async function main() {
     'default title': defaultTitleModel(), 'default cg': defaultCgModel(),
     'default replay': defaultReplayModel(), 'default config': defaultConfigModel(),
     'default menu(sys)': defaultMenuScreenModel(),
+    'default game': gd, 'game (non-default, parsed)': parseGameScreen(g1out),
     'default save(sys)': defaultSysScreenModel('save'),
     'default backlog(sys)': defaultSysScreenModel('backlog'),
     'stock title': t0, 'stock config': c0, 'stock cg': cg, 'stock replay': rp,
